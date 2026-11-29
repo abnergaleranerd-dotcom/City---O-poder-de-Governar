@@ -972,6 +972,9 @@ export function isCircleBlocked(
   radius: number,
   opts?: CollisionQueryOptions,
 ): CollisionHitInfo {
+  if (![x, z, radius].every(Number.isFinite) || radius < 0) {
+    return { blocked: true, reason: 'Coordenadas inválidas', normalX: 0, normalZ: 0 };
+  }
   if (x < 0.08 || z < 0.08 || x > GRID_SIZE - 1.08 || z > GRID_SIZE - 1.08) {
     // Allow staying inside playable margins [0..GRID_SIZE-1] padded cleanly
     if (x < -0.35 || z < -0.35 || x > GRID_SIZE - 0.65 || z > GRID_SIZE - 0.65) {
@@ -1008,25 +1011,7 @@ export function isCircleBlocked(
           continue;
         }
 
-        if (opts?.allowedBuildingId && obj.buildingId === opts.allowedBuildingId && obj.kind === 'building') {
-          const dc = registry.doorCorridorsByBuildingId.get(obj.buildingId);
-          if (dc) {
-            const relX = x - dc.tileX;
-            const relZ = z - dc.tileZ;
-            const c = Math.cos(dc.rotationRad);
-            const s = Math.sin(dc.rotationRad);
-            const lx = relX * c - relZ * s;
-            const lz = relX * s + relZ * c;
-            if (
-              Math.abs(lx - dc.corridor.localCenterX) <= dc.corridor.halfW &&
-              lz >= dc.corridor.minLocalZ &&
-              lz <= dc.corridor.maxLocalZ
-            ) {
-              continue;
-            }
-          }
-        }
-
+        // Destination buildings remain solid; entry is handled at the exterior entrance.
         const res = testCircleVsObject(x, z, radius, obj);
         if (res.hit) {
           return {
@@ -1060,6 +1045,10 @@ export function sweepSegmentCapsule(
   radius: number,
   opts?: CollisionQueryOptions,
 ): SweptCapsuleResult {
+  if (![ax, az, bx, bz, radius].every(Number.isFinite) || radius < 0) {
+    return { hit: true, safeX: Number.isFinite(ax) ? ax : 0, safeZ: Number.isFinite(az) ? az : 0,
+      reason: 'Movimento inválido', normalX: 0, normalZ: 0 };
+  }
   const dx = bx - ax;
   const dz = bz - az;
   const dist = Math.hypot(dx, dz);
@@ -1197,3 +1186,4 @@ export function reconcileInteractionSpotReservations(
     }
   }
 }
+

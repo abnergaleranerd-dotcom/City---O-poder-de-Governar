@@ -34,6 +34,7 @@ export function applyTimePreset(config: GameTimeConfig, preset: TimePreset): Gam
 }
 
 export interface ClockStepResult {
+  physicalScale: number;
   fixedSteps: number;
   fixedDt: number;
   calendarHoursDelta: number;
@@ -60,8 +61,9 @@ export class SimulationClock {
   }
 
   public step(rawDtSeconds: number, speed: SpeedValue, config: GameTimeConfig): ClockStepResult {
-    if (speed <= 0 || rawDtSeconds <= 0) {
+    if (!Number.isFinite(speed) || !Number.isFinite(rawDtSeconds) || speed <= 0 || rawDtSeconds <= 0) {
       return {
+        physicalScale: 0,
         fixedSteps: 0,
         fixedDt: FIXED_SIM_DT,
         calendarHoursDelta: 0,
@@ -82,10 +84,12 @@ export class SimulationClock {
     const totalSimDt = fixedSteps * FIXED_SIM_DT;
     const safeSecondsPerDay = Math.min(300, Math.max(60, config.secondsPerDay || 180));
     const calendarHoursDelta = ((totalSimDt * speed) / safeSecondsPerDay) * 24;
-    const physicalDt = totalSimDt * this.computePhysicalScale(speed);
+    const physicalScale = this.computePhysicalScale(speed);
+    const physicalDt = totalSimDt * physicalScale;
     const alpha = this.accumulator / FIXED_SIM_DT;
 
     return {
+      physicalScale,
       fixedSteps,
       fixedDt: FIXED_SIM_DT,
       calendarHoursDelta,
@@ -114,3 +118,4 @@ export function computeStepTimings(
     calendarSimSeconds,
   };
 }
+

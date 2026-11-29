@@ -1,3 +1,4 @@
+import { getVehicleBody, getVehicleKind } from '../simulation/traffic/vehicleCollision';
 import * as THREE from 'three';
 import {
   CitizenAgent,
@@ -284,19 +285,6 @@ function buildHumanoidAnimationClips(): Record<CitizenAnimState, THREE.Animation
     Shop: makeCycle('Shop', 0.03, 0.2, 0.005, -0.3),
     Work: makeCycle('Work', 0.03, 0.34, 0.007, -0.55),
   };
-}
-
-function mapRoleToVehicleKind(sim: RoadVehicleSim, seed: number): VehicleKind {
-  if (sim.role === 'bus') return 'bus';
-  if (sim.role === 'cargo') return 'truck';
-  if (sim.role === 'ambulance') return 'ambulance';
-  if (sim.role === 'fire') return 'fire';
-  if (sim.role === 'police') return 'police';
-  const r = seed % 5;
-  if (r === 0) return 'suv';
-  if (r === 1) return 'hatch';
-  if (r === 2) return 'moto';
-  return 'sedan';
 }
 
 export function createTrafficAndCitizenSystem(
@@ -616,8 +604,7 @@ export function createTrafficAndCitizenSystem(
 
     for (let i = 0; i < vCount; i++) {
       const sv = simVehicles[i];
-      const seed = hashStr(sv.id);
-      const kind = mapRoleToVehicleKind(sv, seed);
+      const kind = getVehicleKind(sv);
       const spec = VEHICLE_SPECS[kind];
 
       const [wxCenter, wzCenter] = tileToWorld(sv.x, sv.z);
@@ -627,14 +614,8 @@ export function createTrafficAndCitizenSystem(
 
       const dirX = Math.sin(sv.yaw);
       const dirZ = Math.cos(sv.yaw);
-      const laneOff =
-        kind === 'moto'
-          ? 0.17
-          : kind === 'bus' || kind === 'truck' || kind === 'fire'
-            ? 0.27
-            : 0.24;
-      const px = wxCenter - dirZ * laneOff;
-      const pz = wzCenter + dirX * laneOff;
+      const body = getVehicleBody(sv);
+      const [px, pz] = tileToWorld(body.x, body.z);
 
       const isBraking = sv.braking || sv.waitingAtSignal || sv.waitingForCrosswalk || sv.speed < 0.05;
 
@@ -941,3 +922,4 @@ export function createTrafficAndCitizenSystem(
     },
   };
 }
+

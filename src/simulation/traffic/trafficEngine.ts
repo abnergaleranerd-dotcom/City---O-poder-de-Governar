@@ -1,3 +1,4 @@
+import { canPlaceVehicle, sweepVehicle } from './vehicleCollision';
 import {
   CitizenAgent,
   EmergencyDispatch,
@@ -46,6 +47,7 @@ export function stepTrafficEngine(
   physicalDt: number,
   timeConfig: GameTimeConfig,
 ): void {
+  if (!Number.isFinite(physicalDt) || physicalDt < 0) return;
   const roadGraph = navCache.roadGraph;
   if (roadGraph.nodes.size === 0) {
     state.vehicles = [];
@@ -74,13 +76,21 @@ export function stepTrafficEngine(
   stepPublicTransport(state.transitLines, state.vehicles, citizens, navCache);
   dispatchEmergencyIfNeeded(tiles, state.vehicles, state.dispatches, navCache);
 
+  // Reject occupied spawn points, including buses/emergencies and legacy overlapping vehicles.
+  const admitted: RoadVehicleSim[] = [];
+  for (const vehicle of state.vehicles) {
+    if (canPlaceVehicle(vehicle, admitted)) admitted.push(vehicle);
+  }
+  state.vehicles = admitted;
+  state.dispatches = state.dispatches.filter(d => admitted.some(v => v.id === d.vehicleId));
+
   let guard = 0;
   while (state.vehicles.length < desiredCount && guard < 6) {
     guard++;
     const idx = state.spawnCursor++;
     const role = idx % 5 === 0 ? 'cargo' : idx % 11 === 0 ? 'police' : 'commuter';
     const v = spawnPurposefulVehicle(`veh_${idx}`, role, tiles, navCache, idx);
-    if (v) state.vehicles.push(v);
+    if (v && canPlaceVehicle(v, state.vehicles)) state.vehicles.push(v);
   }
   if (state.vehicles.length > desiredCount + 4) {
     state.vehicles = state.vehicles.filter((v, i) => v.role !== 'commuter' || i < desiredCount);
@@ -150,7 +160,7 @@ export function stepTrafficEngine(
       continue;
     }
 
-    const wp = v.path[v.pathIndex];
+    let wp = v.path[v.pathIndex];
     const wpKey = tileKey(Math.round(wp.x), Math.round(wp.z));
     if (!roadGraph.nodes.has(wpKey)) {
       // Road ahead was demolished: try re-routing cleanly from current nearest road tile
@@ -163,6 +173,7 @@ export function stepTrafficEngine(
       if (reroute.found && reroute.points.length >= 2) {
         v.path = reroute.points;
         v.pathIndex = 1;
+        wp = v.path[v.pathIndex];
       } else {
         v.speed = 0;
         v.braking = true;
@@ -248,14 +259,20 @@ export function stepTrafficEngine(
     }
 
     const moveStep = Math.min(distToWp, v.speed * physicalDt);
-    v.x += dirX * moveStep;
-    v.z += dirZ * moveStep;
-
     const desiredYaw = Math.atan2(dirX, dirZ);
-    v.yaw = lerpAngle(v.yaw, desiredYaw, physicalDt * 7.5);
+    const nextYaw = lerpAngle(v.yaw, desiredYaw, physicalDt * 7.5);
+    const motion = sweepVehicle(v, v.x + dirX * moveStep, v.z + dirZ * moveStep, nextYaw, state.vehicles);
+    v.x = motion.x;
+    v.z = motion.z;
+    v.yaw = motion.yaw;
+    if (motion.blocked) {
+      v.speed = 0;
+      v.braking = true;
+    }
 
     surviving.push(v);
   }
 
   state.vehicles = surviving;
 }
+

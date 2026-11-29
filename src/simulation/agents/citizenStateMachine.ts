@@ -401,6 +401,8 @@ export function stepCitizenBehaviorAndMotion(
   canMakeDecisionNow: boolean,
   vehicles: RoadVehicleSim[] = [],
 ): void {
+  if (!Number.isFinite(physicalDt) || !Number.isFinite(calendarHoursDelta)) return;
+
   // Freeze completely when simulation is paused
   if (physicalDt <= 0 && calendarHoursDelta <= 0) {
     return;
@@ -410,21 +412,33 @@ export function stepCitizenBehaviorAndMotion(
   const isWeekend = day % 7 === 6 || day % 7 === 0;
   const currentBuilding = findBuildingTileById(tiles, c.insideBuildingId);
 
-  // Initialize lastValid anchor safely on first step without bypassing building walls
-  if (c.lastValidX === undefined || c.lastValidZ === undefined) {
-    if (
-      !c.insideBuildingId &&
-      isCircleBlocked(registry, tiles, c.x, c.z, PEDESTRIAN_RADIUS * 0.85, {
-        allowedBuildingId: c.targetBuildingId,
-        allowedBenchBuildingId: c.benchPhase ? c.targetBuildingId : null,
-      }).blocked
-    ) {
-      const safeNode = findNearestPedestrianNode(navCache.pedestrianGraph, c.x, c.z, 3, tiles, registry);
-      if (safeNode) {
-        c.x = safeNode.x;
-        c.z = safeNode.z;
-      }
+  // Repair saved positions and newly occupied lots before any movement. A stale
+  // lastValid anchor must not leave a visible citizen trapped inside a wall.
+  const finitePosition = Number.isFinite(c.x) && Number.isFinite(c.z);
+  const positionBlocked = !finitePosition || isCircleBlocked(registry, tiles, c.x, c.z, PEDESTRIAN_RADIUS, {
+    allowedBenchBuildingId: c.benchPhase ? c.targetBuildingId : null,
+  }).blocked;
+  if (!c.insideBuildingId && positionBlocked) {
+    const anchorClear = Number.isFinite(c.lastValidX) && Number.isFinite(c.lastValidZ) &&
+      !isCircleBlocked(registry, tiles, c.lastValidX!, c.lastValidZ!, PEDESTRIAN_RADIUS).blocked;
+    const safe = anchorClear ? { x: c.lastValidX!, z: c.lastValidZ! } : findNearestPedestrianNode(
+      navCache.pedestrianGraph, finitePosition ? c.x : GRID_SIZE / 2,
+      finitePosition ? c.z : GRID_SIZE / 2, GRID_SIZE, tiles, registry,
+    );
+    if (safe) {
+      c.x = c.prevX = c.lastValidX = safe.x;
+      c.z = c.prevZ = c.lastValidZ = safe.z;
     }
+    c.path = [];
+    c.pathIndex = 0;
+    c.currentSpeed = 0;
+    c.movementState = 'waiting';
+    c.animState = 'Wait';
+    c.behaviorState = 'WaitingForPath';
+    c.decisionCooldown = 0;
+    return;
+  }
+  if (c.lastValidX === undefined || c.lastValidZ === undefined) {
     c.lastValidX = c.x;
     c.lastValidZ = c.z;
   }
@@ -906,3 +920,4 @@ export function stepCitizenBehaviorAndMotion(
   c.state = mapBehaviorToLegacyState(c.behaviorState ?? 'AtHome');
   void BUILDING_CATALOG;
 }
+
