@@ -1172,8 +1172,8 @@ export function buildProceduralBuildingMesh(
       addPart(g, _box1, winMat, -0.38, 0.46, 0.45, 0.42, 0.36, 0.05);
       addPart(g, _box1, winMat, 0.38, 0.46, 0.45, 0.42, 0.36, 0.05);
       addPart(g, _box1, mats.glassMat, 0, 0.3, 0.46, 0.24, 0.42, 0.05);
-      addStylizedTree(g, mats, -0.68, 0.08, 0.62, 0.75);
-      addStylizedTree(g, mats, 0.68, 0.08, 0.62, 0.75);
+      addBrazilianTree(g, mats, -0.68, 0.08, 0.62, 0.75);
+      addBrazilianTree(g, mats, 0.68, 0.08, 0.62, 0.75);
       break;
     }
 
@@ -1196,7 +1196,7 @@ export function buildProceduralBuildingMesh(
         addPart(g, _box1, mats.amberAccentMat, 0.44, fy - 0.08, 0.53, 0.46, 0.035, 0.06);
       }
       addParkBench(g, mats, 0, 0.09, 0.36, 0);
-      addStylizedTree(g, mats, 0, 0.09, 0.68, 0.72);
+      addBrazilianTree(g, mats, 0, 0.09, 0.68, 0.72);
       break;
     }
 

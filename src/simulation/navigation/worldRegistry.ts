@@ -1103,6 +1103,9 @@ export function isCircleBlocked(
 
   const cx = Math.max(0, Math.min(GRID_SIZE - 1, Math.round(x)));
   const cz = Math.max(0, Math.min(GRID_SIZE - 1, Math.round(z)));
+  if ((tiles[cz * GRID_SIZE + cx]?.civic?.depth ?? 0) >= 0.45) {
+    return {blocked:true, objectId:`flood_${cx}_${cz}`, kind:'water_shore', reason:'Via inundada', normalX:0, normalZ:0};
+  }
   const checked = new Set<string>();
 
   for (let dz = -1; dz <= 1; dz++) {

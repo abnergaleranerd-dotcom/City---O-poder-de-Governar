@@ -1,3 +1,4 @@
+import type { CivicTile } from '../simulation/civic/civicEngine';
 export type BuildingCategory =
   | 'infra'
   | 'residential'
@@ -99,6 +100,7 @@ export interface PlacedBuilding {
   watered: boolean;
   connectedRoad: boolean;
   builtAtDay: number;
+  floodDamage?: number; // cumulative inundation damage; >=60 unsafe, 100 destroyed
   condition: number; // 0-100
   conservationState?: BuildingConservationState;
   abandonedSinceMonth?: number;
@@ -120,6 +122,7 @@ export interface TileConflict {
 }
 
 export interface TileData {
+  civic?: CivicTile;
   x: number;
   z: number;
   terrain: TerrainType;
@@ -659,7 +662,10 @@ export type ThematicMapMode =
   | 'foodSecurity'
   | 'assistanceAccess'
   | 'housingPressure'
-  | 'buildingConservation';
+  | 'buildingConservation'
+  | 'flood'
+  | 'drainage'
+  | 'territory';
 
 export type InteractionTool =
   | 'select'
@@ -674,6 +680,7 @@ export type GraphicsQuality = 'low' | 'medium' | 'high' | 'ultra';
 export type CameraMode = 'strategic' | 'drone' | 'follow';
 
 export interface EconomyState {
+  civicCostsThisMonth?: number;
   treasury: number;
   debt: number;
   iptuRate: number; // 0.5% to 4.0%

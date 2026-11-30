@@ -381,6 +381,13 @@ export const CityViewport: React.FC = () => {
       });
     }
 
+    const floodGeo = new THREE.BoxGeometry(TILE_WORLD_SIZE*0.98,1,TILE_WORLD_SIZE*0.98);
+    const floodMat = new THREE.MeshStandardMaterial({color:0x2b7fa4,transparent:true,opacity:0.62,roughness:0.18});
+    const floodMesh = new THREE.InstancedMesh(floodGeo,floodMat,GRID_SIZE*GRID_SIZE);
+    floodMesh.count = 0;
+    floodMesh.frustumCulled = false;
+    scene.add(floodMesh);
+    const floodTransform = new THREE.Object3D();
     const buildingsGroup = new THREE.Group();
     scene.add(buildingsGroup);
 
@@ -790,7 +797,7 @@ export const CityViewport: React.FC = () => {
         const progressBucket =
           stage === 'operational' ? 10 : Math.round((b.constructionProgress ?? 100) / 10);
         const poor = b.condition < 48 || tile.pollution > 36 ? '1' : '0';
-        const consBucket = `${b.conservationState ?? ''}:${Math.floor((b.condition ?? 90) / 25)}`;
+        const consBucket = `${b.conservationState ?? ''}:${Math.floor((b.condition ?? 90) / 25)}:${(b.floodDamage ?? 0)>=100}`;
         return `B:${b.id}:${b.type}:${b.level}:${b.rotation}:${stage}:${progressBucket}:${b.powered ? 1 : 0}:${b.watered ? 1 : 0}:${poor}:${consBucket}:${tile.plannedDistrict ? 1 : 0}`;
       }
       if (tile.conflict) {
@@ -800,6 +807,18 @@ export const CityViewport: React.FC = () => {
     };
 
     const syncGridVisuals = (tiles: TileData[], thematicMode: ThematicMapMode, showGridLines: boolean) => {
+      let floodCount = 0;
+      for (const tile of tiles) {
+        const depth = tile.civic?.depth ?? 0;
+        if (depth < 0.15) continue;
+        const [wx,wz] = tileToWorld(tile.x,tile.z);
+        floodTransform.position.set(wx,getTilePadElevation(tile)+depth*0.25,wz);
+        floodTransform.scale.set(1,depth*0.5,1);
+        floodTransform.updateMatrix();
+        floodMesh.setMatrixAt(floodCount++,floodTransform.matrix);
+      }
+      floodMesh.count = floodCount;
+      floodMesh.instanceMatrix.needsUpdate = true;
       const latestEconomy = useGameStore.getState().economy;
       const infraSig = computeInfraTopoSignature(tiles, latestEconomy.budgetTransit);
 
@@ -861,6 +880,7 @@ export const CityViewport: React.FC = () => {
             constructionStage: b.constructionStage,
             constructionProgress: b.constructionProgress,
           });
+          if ((b.floodDamage ?? 0)>=100) bGroup.scale.y=0.12;
           bGroup.position.set(wx, padY, wz);
           bGroup.rotation.y = b.rotation * (Math.PI / 2);
           bGroup.traverse((child) => {
@@ -938,6 +958,7 @@ export const CityViewport: React.FC = () => {
                     }
                   }
                 });
+                if ((b.floodDamage ?? 0)>=100) loaded.scene.scale.y*=0.12;
                 loaded.scene.position.set(wx, padY, wz);
                 loaded.scene.rotation.y = b.rotation * (Math.PI / 2);
                 loaded.scene.userData.isClonedGltf = true;
@@ -1843,6 +1864,7 @@ export const CityViewport: React.FC = () => {
       envTexture.dispose();
       textures.dispose();
       mats.dispose();
+      floodGeo.dispose(); floodMat.dispose();
       ringGeo.dispose();
       citizenRingGeo.dispose();
       selectRingMat.dispose();

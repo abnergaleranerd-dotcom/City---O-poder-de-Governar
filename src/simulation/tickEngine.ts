@@ -1,3 +1,4 @@
+import { isBuildingUsable } from './civic/civicEngine';
 import {
   Achievement,
   BUILDING_CATALOG,
@@ -101,9 +102,9 @@ export function recomputeCityGridMetrics(
     tile.leisureCoverage = tile.terrain === 'waterfront' ? 22 : 12;
     tile.trafficLoad = tile.road !== 'none' ? 15 : 0;
 
-    if (tile.building) {
+    if (tile.building && isBuildingUsable(tile)) {
       const def = BUILDING_CATALOG[tile.building.type];
-      const isAbandoned =
+      const isAbandoned = !isBuildingUsable(tile) ||
         tile.building.conservationState === 'abandonado' ||
         (tile.building.condition ?? 100) < 15 ||
         tile.building.constructionStage === 'abandoned';
@@ -187,7 +188,7 @@ export function recomputeCityGridMetrics(
       tile.building.powered = def.powerDemand === 0 || (tile.hasPower && powerOk);
       tile.building.watered = def.waterDemand === 0 || (tile.hasWater && waterOk);
 
-      const builtOperational =
+      const builtOperational = isBuildingUsable(tile) &&
         (!tile.building.constructionStage || tile.building.constructionStage === 'operational') &&
         (tile.building.condition ?? 100) >= 15 &&
         tile.building.conservationState !== 'abandonado';
@@ -705,7 +706,7 @@ export function processMonthlyCycle(params: {
     if (tile.road === 'avenida') buildingMaintenance += BUILDING_CATALOG.avenida.monthlyMaintenance;
     if (tile.building) {
       const def = BUILDING_CATALOG[tile.building.type];
-      const isAbandoned =
+      const isAbandoned = !isBuildingUsable(tile) ||
         tile.building.conservationState === 'abandonado' ||
         (tile.building.condition ?? 100) < 15 ||
         tile.building.constructionStage === 'abandoned';
@@ -718,7 +719,7 @@ export function processMonthlyCycle(params: {
         if ((def.category === 'commercial' || def.category === 'industrial') && !isAbandoned) {
           const demandFactor =
             def.category === 'commercial' ? preCommercialDemand.demandRealizationFactor : 1;
-          const baseRev = def.monthlyRevenue * lvlMult * opFactor * demandFactor;
+          const baseRev = def.monthlyRevenue * lvlMult * opFactor * demandFactor * (1-(tile.civic?.influence ?? 0)/200);
           commercialRevenueBase += baseRev;
           iss += baseRev * (economy.issRate / 2.5);
         }
@@ -753,13 +754,15 @@ export function processMonthlyCycle(params: {
   const policyExp = politics.activePolicies.length * 3800;
   const debtInterest = economy.debt > 0 ? Math.round(economy.debt * 0.025) : 0;
 
+  const civicPaid = economy.civicCostsThisMonth ?? 0;
   const totalExpense = Math.round(
-    payroll + healthExp + eduExp + safetyExp + transitExp + socialExp + policyExp + debtInterest,
+    civicPaid + payroll + healthExp + eduExp + safetyExp + transitExp + socialExp + policyExp + debtInterest,
   );
   // Only unsettled recurring revenues enter treasury at month close
   const monthlyRecurringNet = recurringRevenue - totalExpense;
 
-  economy.treasury += monthlyRecurringNet;
+  economy.treasury += monthlyRecurringNet + civicPaid; // already debited daily
+  economy.civicCostsThisMonth = 0;
   if (economy.treasury < 0) {
     economy.debt += Math.abs(economy.treasury);
     economy.treasury = 0;
@@ -785,7 +788,7 @@ export function processMonthlyCycle(params: {
     health: healthExp,
     education: eduExp,
     safety: safetyExp,
-    transitAndInfra: transitExp + policyExp,
+    transitAndInfra: transitExp + policyExp + civicPaid,
     socialPrograms: socialExp,
     debtInterest,
   };

@@ -1,3 +1,4 @@
+import { isBuildingUsable } from '../civic/civicEngine';
 import { BUILDING_CATALOG, CitizenAgent, Household, TileData } from '../../types/game';
 import { tileKey } from '../navigation/obstacleSystem';
 import { createEmptyDebtBreakdown } from '../society/socialConfig';
@@ -24,7 +25,7 @@ const SURNAMES = [
 
 export function getResidenceCapacity(tile: TileData): number {
   const b = tile.building;
-  if (!b) return 0;
+  if (!b || !isBuildingUsable(tile)) return 0;
   if (b.constructionStage && b.constructionStage !== 'operational') return 0;
   if ((b.condition ?? 100) < 15 || b.conservationState === 'abandonado') return 0;
   const def = BUILDING_CATALOG[b.type];

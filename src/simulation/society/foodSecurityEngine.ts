@@ -1,3 +1,4 @@
+import { isBuildingUsable } from '../civic/civicEngine';
 import {
   BUILDING_CATALOG,
   CitizenAgent,
@@ -22,7 +23,7 @@ export function evaluateCityFoodSupply(tiles: TileData[], population: number): C
 
   for (const t of tiles) {
     const b = t.building;
-    if (!b) continue;
+    if (!b || !isBuildingUsable(t)) continue;
     if (b.constructionStage && b.constructionStage !== 'operational') continue;
     if ((b.condition ?? 100) < 15) continue;
     const isPowered = b.powered || BUILDING_CATALOG[b.type].powerDemand === 0;

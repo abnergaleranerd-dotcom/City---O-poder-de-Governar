@@ -1,3 +1,4 @@
+import { isBuildingUsable } from '../civic/civicEngine';
 import {
   BUILDING_CATALOG,
   CitizenAgent,
@@ -373,7 +374,7 @@ export function evaluateCitizenIntent(
 export function findBuildingTileById(tiles: TileData[], buildingId: string | null | undefined): TileData | null {
   if (!buildingId) return null;
   for (const t of tiles) {
-    if (t.building && t.building.id === buildingId) return t;
+    if (t.building && t.building.id === buildingId && isBuildingUsable(t)) return t;
   }
   return null;
 }
@@ -390,7 +391,7 @@ export function findNearestMatchingBuilding(
 
   for (const tile of tiles) {
     const b = tile.building;
-    if (!b) continue;
+    if (!b || !isBuildingUsable(tile)) continue;
     if (b.constructionStage && b.constructionStage !== 'operational') continue;
     if (!preferredTypes.includes(b.type)) continue;
     const def = BUILDING_CATALOG[b.type];

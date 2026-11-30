@@ -45,7 +45,7 @@ export function isBuildingSolidObstacle(tile: TileData | null): boolean {
  * cannot be walked through unless a road or plaza boardwalk exists.
  */
 export function isWaterObstacle(tile: TileData | null): boolean {
-  if (!tile) return true;
+  if (!tile || (tile.civic?.depth ?? 0) >= 0.45) return true;
   if (tile.terrain === 'waterfront' && tile.z >= GRID_SIZE - 1 && tile.road === 'none' && !tile.building) {
     return true;
   }

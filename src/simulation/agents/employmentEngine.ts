@@ -1,3 +1,4 @@
+import { isBuildingUsable } from '../civic/civicEngine';
 import { BUILDING_CATALOG, CitizenAgent, TileData, Workplace } from '../../types/game';
 import { tileKey } from '../navigation/obstacleSystem';
 import { recordCitizenLifeEvent } from './citizenHistory';
@@ -34,7 +35,7 @@ function educationRank(ed: 'Básico' | 'Médio' | 'Superior'): number {
 
 export function getWorkplaceSlotCapacity(tile: TileData): number {
   const b = tile.building;
-  if (!b) return 0;
+  if (!b || !isBuildingUsable(tile)) return 0;
   if (b.constructionStage && b.constructionStage !== 'operational') return 0;
   if ((b.condition ?? 100) < 15 || b.conservationState === 'abandonado') return 0;
   const def = BUILDING_CATALOG[b.type];

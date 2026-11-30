@@ -29,14 +29,14 @@ export function buildRoadGraph(tiles: TileData[]): RoadGraph {
   const allRoadTileKeys: string[] = [];
 
   for (const tile of tiles) {
-    if (tile.road === 'none') continue;
+    if (tile.road === 'none' || (tile.civic?.depth ?? 0) >= 0.45) continue;
     const key = tileKey(tile.x, tile.z);
     allRoadTileKeys.push(key);
 
     const neighbors: string[] = [];
     for (const dir of CARDINAL_DIRS) {
       const nb = tileAt(tiles, tile.x + dir.dx, tile.z + dir.dz);
-      if (nb && nb.road !== 'none') {
+      if (nb && nb.road !== 'none' && (nb.civic?.depth ?? 0) < 0.45) {
         neighbors.push(tileKey(nb.x, nb.z));
       }
     }

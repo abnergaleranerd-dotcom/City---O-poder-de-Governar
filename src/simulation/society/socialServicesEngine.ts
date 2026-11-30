@@ -1,3 +1,4 @@
+import { isBuildingUsable } from '../civic/civicEngine';
 import {
   BUILDING_CATALOG,
   CitizenAgent,
@@ -24,7 +25,7 @@ export interface OperationalSocialServices {
 
 export function isSocialBuildingOperational(tile: TileData): boolean {
   const b = tile.building;
-  if (!b) return false;
+  if (!b || !isBuildingUsable(tile)) return false;
   if (b.constructionStage && b.constructionStage !== 'operational') return false;
   if ((b.condition ?? 100) < 15 || b.conservationState === 'abandonado') return false;
   const def = BUILDING_CATALOG[b.type];

@@ -1,3 +1,4 @@
+import { CivicLotPanel } from './CivicPanel';
 import React, { useMemo, useState } from 'react';
 import {
   ArrowUpCircle,
@@ -132,6 +133,9 @@ const EMPLOYMENT_LABELS: Record<EmploymentStatus, string> = {
 };
 
 const OCCUPANCY_LABELS: Record<HousingOccupancyMode, string> = {
+  abrigo: 'Abrigo',
+  habitacao_social: 'Habitação social',
+  moradia_temporaria: 'Moradia temporária',
   propria: 'Própria',
   alugada: 'Alugada',
   cedida: 'Cedida',
@@ -787,6 +791,7 @@ export const RightInspector: React.FC = () => {
             </div>
 
             <div className="p-3.5 overflow-y-auto hud-scroll space-y-3 text-xs">
+              <CivicLotPanel tile={tile} />
               <div className="bg-[#E6E2D6] border border-[#CBC5B5] rounded p-2.5 space-y-1.5">
                 <div className="flex justify-between">
                   <span className="text-[#536877]">Geografia:</span>

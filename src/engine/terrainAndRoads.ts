@@ -161,6 +161,9 @@ export function getThematicTileColor(
   out: THREE.Color,
   agg?: TileOverlayAggregate,
 ): THREE.Color {
+  if (mode === 'flood') return out.setHSL(0.58,0.8,0.75-Math.min(1,(tile.civic?.depth ?? 0)/1.5)*0.5);
+  if (mode === 'drainage') return out.setHSL((tile.civic?.drainage ?? 0)/100*0.34,0.75,0.45);
+  if (mode === 'territory') return out.setHSL((1-(tile.civic?.influence ?? 5)/100)*0.34,0.75,0.45);
   if (mode === 'normal') {
     if (tile.plannedDistrict) return out.setHex(0x38bdf8);
     if (tile.concessionActive) return out.setHex(0xa855f7);

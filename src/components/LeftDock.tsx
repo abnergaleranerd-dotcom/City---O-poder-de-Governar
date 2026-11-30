@@ -1,3 +1,4 @@
+import { CivicPanel } from './CivicPanel';
 import React from 'react';
 import {
   Activity,
@@ -16,6 +17,9 @@ import { LeftTabId, useGameStore } from '../store/useGameStore';
 import { SocialObservatoryDrawer } from './SocialObservatoryDrawer';
 
 const THEMATIC_LAYERS: { id: ThematicMapMode; label: string; hint: string }[] = [
+  { id:'flood',label:'Inundação',hint:'Azul escuro = maior profundidade' },
+  { id:'drainage',label:'Drenagem urbana',hint:'Verde = rede instalada; vermelho = sem rede' },
+  { id:'territory',label:'Influência criminal',hint:'Verde = menor influência; vermelho = maior influência' },
   { id: 'normal', label: 'Mapa Normal', hint: 'Visualização realista padrão da cidade' },
   { id: 'landValue', label: 'Valor Imobiliário', hint: 'Verde = alta valorização · Vermelho = baixo valor' },
   { id: 'safety', label: 'Segurança Pública', hint: 'Cobertura de delegacias, iluminação e prevenção' },
@@ -491,6 +495,7 @@ export const LeftDock: React.FC = () => {
             {/* 4. PLANEJAMENTO & CAMADAS TEMÁTICAS */}
             {activeLeftTab === 'planning' && (
               <div className="space-y-1.5">
+                <CivicPanel />
                 <p className="text-[11px] text-[#536877] pb-1">
                   Ative camadas para avaliar cobertura de redes, mobilidade, zoneamento e valorização urbana.
                 </p>

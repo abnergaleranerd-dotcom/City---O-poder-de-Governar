@@ -1,3 +1,4 @@
+import { CivicState, CivicPolicy, createCivicState, normalizeCivic, normalizeCivicTile, stepCivicDay } from '../simulation/civic/civicEngine';
 import { create } from 'zustand';
 import {
   Achievement,
@@ -238,6 +239,11 @@ export interface ToastNotice {
 }
 
 export interface GameState {
+  civic: CivicState;
+  runCivicDays: (days: number) => void;
+  toggleCivicPolicy: (policy: CivicPolicy) => void;
+  civicAction: (x: number, z: number, action: 'drainage' | 'clean' | 'repair') => void;
+
   cityName: string;
   day: number;
   month: number;
@@ -539,6 +545,7 @@ export function buildFreshCityState(cityName = 'Nova Aurora', mayorName = 'Prefe
     : [];
 
   return {
+    civic: createCivicState(),
     cityName,
     day: 1,
     month: 1,
@@ -662,6 +669,7 @@ function validatePlacedBuilding(raw: unknown): PlacedBuilding | null {
     connectedRoad: Boolean(raw.connectedRoad),
     builtAtDay: isFiniteNum(raw.builtAtDay) ? Math.max(1, Math.round(raw.builtAtDay)) : 1,
     condition,
+    floodDamage: isFiniteNum(raw.floodDamage) ? clampNum(raw.floodDamage,0,100) : 0,
     conservationState:
       typeof raw.conservationState === 'string'
         ? (raw.conservationState as BuildingConservationState)
@@ -722,6 +730,7 @@ function validateTile(raw: unknown, expectedX: number, expectedZ: number): TileD
   }
 
   return {
+    civic: normalizeCivicTile(raw.civic),
     x: expectedX,
     z: expectedZ,
     terrain: raw.terrain as TerrainType,
@@ -796,6 +805,7 @@ function validateEconomy(raw: unknown): EconomyState | null {
   }
 
   return {
+    civicCostsThisMonth: isFiniteNum(raw.civicCostsThisMonth) ? clampNum(raw.civicCostsThisMonth,0,1e12) : 0,
     treasury: Math.max(0, Math.round(raw.treasury as number)),
     debt: Math.max(0, Math.round(raw.debt as number)),
     iptuRate: clampNum(Number((raw.iptuRate as number).toFixed(2)), 0.5, 4.0),
@@ -1698,6 +1708,7 @@ export function hydrateFromSnapshot(snap: unknown) {
   ).objectives;
 
   return {
+    civic: normalizeCivic(snap.civic),
     cityName:
       typeof snap.cityName === 'string' && snap.cityName.trim()
         ? snap.cityName.trim().slice(0, 80)
@@ -2131,6 +2142,64 @@ export const useGameStore = create<GameState>((set, get) => ({
       cameraCommand: { ...cmd, nonce: Date.now() },
     })),
 
+  runCivicDays: (days) => {
+    const state = get();
+    if (!Number.isFinite(days) || days <= 0) return;
+    days = Math.min(30,Math.floor(days));
+    const tiles = state.tiles.map(t => ({ ...t, building: t.building ? { ...t.building } : null, civic: normalizeCivicTile(t.civic) }));
+    const citizens = state.citizens.map(c => ({ ...c, needs: { ...c.needs } }));
+    const economy = { ...state.economy };
+    const indicators = { ...state.indicators };
+    let civic = state.civic;
+    const news: NewsArticle[] = [];
+    for (let i = 0; i < days; i++) {
+      recomputeCityGridMetrics(tiles, economy, state.politics);
+      const absoluteDay = (state.year-1)*360 + (state.month-1)*30 + state.day + i;
+      const result = stepCivicDay(tiles, citizens, economy, indicators, civic, absoluteDay);
+      civic = result.civic;
+      for (const headline of result.alerts) news.unshift({ id: `civic_${absoluteDay}_${news.length}`, day: state.day+i, month: state.month, year: state.year, category: 'Cidade', headline, summary: 'Consulte Planejamento e selecione os lotes atingidos para agir.' });
+    }
+    const grid = recomputeCityGridMetrics(tiles, economy, state.politics);
+    indicators.housingCapacity = grid.housingCapacity;
+    indicators.housingDeficit = Math.max(0, indicators.population-grid.housingCapacity);
+    const households = reconcileHouseholds(tiles, citizens, state.households, state.day, state.year, {includeUnhoused:true}, state.month);
+    const workplaces = reconcileWorkplaces(tiles, citizens, state.day, state.year, state.month);
+    set(s => ({ tiles, citizens, economy, indicators, civic, households, workplaces,
+      news: [...news,...s.news].slice(0,40), gridVersion: s.gridVersion+1, thematicVersion: s.thematicVersion+1 }));
+  },
+
+  toggleCivicPolicy: (policy) => {
+    const state = get();
+    if (state.endGameReport || !Object.hasOwn(state.civic.policies, policy)) return;
+    set({ civic: { ...state.civic, policies: { ...state.civic.policies, [policy]: !state.civic.policies[policy] } },
+      decisionLogs: [...state.decisionLogs, {day: state.day, year: state.year, text: `Programa ${policy}: ${state.civic.policies[policy] ? 'suspenso' : 'ativado'}.`}] });
+  },
+
+  civicAction: (x, z, action) => {
+    const state = get();
+    const tile = getTile(state.tiles,x,z);
+    if (!tile || state.endGameReport || !['drainage','clean','repair'].includes(action)) return;
+    const c = normalizeCivicTile(tile.civic);
+    if (action === 'drainage' && (c.worksDays > 0 || c.drainage >= 85)) { state.showToast('Este lote já possui drenagem ou obra em andamento.', 'info'); return; }
+    if (action === 'repair' && (!tile.building || !(tile.building.floodDamage! > 0) || c.depth >= 0.15)) { state.showToast('Aguarde a água baixar e selecione uma construção danificada.', 'warning'); return; }
+    const cost = action === 'drainage' ? 12000 : action === 'clean' ? 600 : Math.round(BUILDING_CATALOG[tile.building!.type].cost*(tile.building!.floodDamage!/100)*0.6);
+    if (state.economy.treasury < cost) { state.showToast('Orçamento insuficiente para esta medida.', 'error'); return; }
+    const tiles = state.tiles.map(t => ({...t, building:t.building ? {...t.building} : null}));
+    const target = getTile(tiles,x,z)!;
+    target.civic = c;
+    if (action === 'drainage') c.worksDays = 3;
+    if (action === 'clean') { c.litter = 0; c.upkeep = 100; }
+    if (action === 'repair') {
+      target.building!.floodDamage = 0; target.building!.condition = 100; target.building!.conservationState = 'excelente';
+      target.building!.constructionStage = 'remodeling'; target.building!.constructionProgress = 0;
+    }
+    const economy = {...state.economy, treasury:state.economy.treasury-cost};
+    recomputeCityGridMetrics(tiles,economy,state.politics);
+    set(s => ({ tiles, economy, gridVersion:s.gridVersion+1, thematicVersion:s.thematicVersion+1,
+      decisionLogs:[...s.decisionLogs,{day:s.day,year:s.year,text:`${action} no lote (${x}, ${z}): R$ ${cost}.`}] }));
+    state.showToast(action === 'drainage' ? 'Obra de drenagem iniciada: conclusão em 3 dias; manutenção R$ 180/mês.' : action === 'repair' ? 'Reconstrução iniciada. O imóvel reabre após a conclusão da obra.' : 'Bueiros limpos e manutenção realizada.', 'success');
+  },
+
   advanceToNextDay: () => {
     const state = get();
     if (state.endGameReport || state.activeEvent) return;
@@ -2138,6 +2207,7 @@ export const useGameStore = create<GameState>((set, get) => ({
     stepBuildingLifecycles(state.tiles, hoursToAdvance, state.timeConfig.creativeInstantBuild);
     const nextDay = state.day + 1;
     if (nextDay <= 30) {
+      get().runCivicDays(1);
       set((s) => ({
         day: nextDay,
         hourOfDay: 7.0,
@@ -2151,10 +2221,12 @@ export const useGameStore = create<GameState>((set, get) => ({
   },
 
   advanceToMonthEnd: () => {
-    const state = get();
+    let state = get();
     if (state.endGameReport || state.activeEvent) return;
     pendingNeedsCalendarHours = 0;
     const remainingDays = Math.max(1, 31 - state.day);
+    get().runCivicDays(remainingDays);
+    state = get();
     stepBuildingLifecycles(
       state.tiles,
       remainingDays * 24,
@@ -2246,7 +2318,7 @@ export const useGameStore = create<GameState>((set, get) => ({
   },
 
   advanceSimulation: (dtSeconds) => {
-    const state = get();
+    let state = get();
     if (state.speed === 0 || state.endGameReport || state.activeEvent || dtSeconds <= 0) return;
 
     const tStart = typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -2476,6 +2548,11 @@ export const useGameStore = create<GameState>((set, get) => ({
     }
 
     newAcc -= safeSecondsPerDay;
+    set({ economy: nextEconomy, indicators: nextIndicators, households: ecoHouseholds, workplaces: ecoWorkplaces });
+    get().runCivicDays(1);
+    state = get();
+    nextEconomy = state.economy; nextIndicators = state.indicators;
+    ecoHouseholds = state.households; ecoWorkplaces = state.workplaces;
     let day = state.day + 1;
     let month = state.month;
     let year = state.year;
@@ -2517,7 +2594,7 @@ export const useGameStore = create<GameState>((set, get) => ({
       economy: nextEconomy,
       indicators: nextIndicators,
       politics: state.politics,
-      citizens: nextCitizens,
+      citizens: state.citizens,
       households: ecoHouseholds,
       socialHistory: state.socialHistory,
       lastSocialNewsPeriod: state.lastSocialNewsPeriod,
@@ -4083,7 +4160,8 @@ export const useGameStore = create<GameState>((set, get) => ({
   exportSnapshot: () => {
     const s = get();
     return {
-      version: 3,
+      version: 4,
+      civic: s.civic,
       cityName: s.cityName,
       day: s.day,
       month: s.month,
