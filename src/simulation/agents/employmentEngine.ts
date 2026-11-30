@@ -1,16 +1,26 @@
 import { BUILDING_CATALOG, CitizenAgent, TileData, Workplace } from '../../types/game';
 import { tileKey } from '../navigation/obstacleSystem';
+import { recordCitizenLifeEvent } from './citizenHistory';
+import { inferCitizenEmploymentStatus } from '../society/socialConfig';
 
 function getRequiredEducation(type: string): 'Básico' | 'Médio' | 'Superior' {
   if (
     type === 'hospital' ||
     type === 'prefeitura' ||
     type === 'centro_profissionalizante' ||
+    type === 'centro_qualificacao' ||
     type === 'escola'
   ) {
     return 'Superior';
   }
-  if (type === 'shopping' || type === 'centro_logistico' || type === 'delegacia' || type === 'bombeiros') {
+  if (
+    type === 'shopping' ||
+    type === 'centro_logistico' ||
+    type === 'delegacia' ||
+    type === 'bombeiros' ||
+    type === 'centro_assistencia' ||
+    type === 'abrigo_municipal'
+  ) {
     return 'Médio';
   }
   return 'Básico';
@@ -26,10 +36,10 @@ export function getWorkplaceSlotCapacity(tile: TileData): number {
   const b = tile.building;
   if (!b) return 0;
   if (b.constructionStage && b.constructionStage !== 'operational') return 0;
+  if ((b.condition ?? 100) < 15 || b.conservationState === 'abandonado') return 0;
   const def = BUILDING_CATALOG[b.type];
   if (!def || def.jobsProvided <= 0) return 0;
   const levelMult = b.level === 1 ? 1 : b.level === 2 ? 1.25 : 1.55;
-  // Agent slots represent individual simulated workers proportional to real macro jobs
   return Math.max(1, Math.round((def.jobsProvided * levelMult) / 6));
 }
 
@@ -37,7 +47,13 @@ export function getWorkplaceSlotCapacity(tile: TileData): number {
  * Reconciles Workplaces with active buildings and strictly bounds assigned workers
  * to available slots. Automatically lays off workers when a building closes or is demolished.
  */
-export function reconcileWorkplaces(tiles: TileData[], citizens: CitizenAgent[]): Workplace[] {
+export function reconcileWorkplaces(
+  tiles: TileData[],
+  citizens: CitizenAgent[],
+  day = 1,
+  year = 1,
+  month = 1,
+): Workplace[] {
   const workplaces = new Map<string, Workplace>();
 
   for (const tile of tiles) {
@@ -48,8 +64,11 @@ export function reconcileWorkplaces(tiles: TileData[], citizens: CitizenAgent[])
     const def = BUILDING_CATALOG[b.type];
     const operational =
       (!b.constructionStage || b.constructionStage === 'operational') &&
+      (b.condition ?? 100) >= 15 &&
+      b.conservationState !== 'abandonado' &&
       b.connectedRoad &&
-      (def.powerDemand === 0 || b.powered);
+      (def.powerDemand === 0 || b.powered) &&
+      (def.waterDemand === 0 || b.watered);
 
     workplaces.set(b.id, {
       buildingId: b.id,
@@ -66,31 +85,51 @@ export function reconcileWorkplaces(tiles: TileData[], citizens: CitizenAgent[])
 
   // First pass: keep valid existing employments within capacity
   for (const c of citizens) {
-    if (!c.employedAtId) continue;
+    if (!c.employedAtId) {
+      c.employmentStatus = inferCitizenEmploymentStatus(c);
+      if (c.age >= 64 && c.pensionIncome === undefined) {
+        c.pensionIncome = 1900;
+      }
+      continue;
+    }
     const wp = workplaces.get(c.employedAtId);
-    if (!wp || !wp.operational || wp.workerIds.length >= wp.capacity) {
-      // Lay off cleanly if workplace demolished/closed/overcapacity
+    const eligibleAge = c.age >= 18 && c.age < 64;
+    if (!eligibleAge || !wp || !wp.operational || wp.workerIds.length >= wp.capacity) {
       c.employedAtId = null;
       c.employedAtName = null;
       c.income = 0;
+      c.salary = 0;
+      c.employmentStatus = inferCitizenEmploymentStatus(c);
       c.jobSatisfaction = 25;
-      if (c.history) {
-        c.history = [...c.history.slice(-7), 'Perdeu o vínculo de trabalho após fechamento do local.'];
-      }
+      recordCitizenLifeEvent(c, {
+        day,
+        month,
+        year,
+        category: 'trabalho',
+        text: 'Perdeu o vínculo de trabalho após fechamento do local.',
+      });
       continue;
     }
     wp.workerIds.push(c.id);
     c.employedAtName = wp.name;
-    c.income = Math.max(c.income, wp.averageWage);
+    const qualMult = (c.qualificationTier ?? 0) === 2 ? 1.32 : (c.qualificationTier ?? 0) === 1 ? 1.15 : 1.0;
+    c.income = Math.max(c.income, Math.round(wp.averageWage * qualMult));
+    c.salary = c.income;
+    c.employmentStatus = 'empregado';
+    c.unemploymentMonths = 0;
   }
 
   // Second pass: match unemployed adult citizens to open operational workplaces
   for (const c of citizens) {
     if (c.employedAtId) continue;
-    if (c.age < 18 || c.age >= 64) continue;
+    if (c.age < 18 || c.age >= 64) {
+      c.employmentStatus = inferCitizenEmploymentStatus(c);
+      continue;
+    }
 
     let bestWp: Workplace | null = null;
     let bestScore = -Infinity;
+    const qualBonus = (c.qualificationTier ?? 0) * 14;
 
     for (const wp of workplaces.values()) {
       if (!wp.operational || wp.workerIds.length >= wp.capacity) continue;
@@ -98,7 +137,7 @@ export function reconcileWorkplaces(tiles: TileData[], citizens: CitizenAgent[])
       const dist = Math.hypot(wx - c.x, wz - c.z);
       const edDiff = educationRank(c.education) - educationRank(wp.requiredEducation);
       const edScore = edDiff >= 0 ? 20 : -18;
-      const score = edScore + wp.averageWage * 0.004 - dist * 1.4;
+      const score = edScore + qualBonus + wp.averageWage * 0.004 - dist * 1.4;
       if (score > bestScore) {
         bestScore = score;
         bestWp = wp;
@@ -106,15 +145,26 @@ export function reconcileWorkplaces(tiles: TileData[], citizens: CitizenAgent[])
     }
 
     if (bestWp && bestScore > -15) {
+      const qualMult = (c.qualificationTier ?? 0) === 2 ? 1.32 : (c.qualificationTier ?? 0) === 1 ? 1.15 : 1.0;
+      const hiredWage = Math.round(bestWp.averageWage * qualMult);
       bestWp.workerIds.push(c.id);
       c.employedAtId = bestWp.buildingId;
       c.employedAtName = bestWp.name;
-      c.income = bestWp.averageWage;
+      c.income = hiredWage;
+      c.salary = hiredWage;
+      c.employmentStatus = 'empregado';
+      c.unemploymentMonths = 0;
       c.jobSatisfaction = 72;
       c.needs.job = 86;
-      if (c.history) {
-        c.history = [...c.history.slice(-7), `Contratado(a) em ${bestWp.name}.`];
-      }
+      recordCitizenLifeEvent(c, {
+        day,
+        month,
+        year,
+        category: 'trabalho',
+        text: `Contratado(a) em ${bestWp.name}.`,
+      });
+    } else {
+      c.employmentStatus = 'desempregado';
     }
   }
 

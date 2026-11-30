@@ -1,3 +1,4 @@
+import { encodeCloudSnapshot, decodeCloudSnapshot } from './cloudSnapshot';
 import {
   collection,
   deleteDoc,
@@ -199,7 +200,7 @@ export async function saveCityToCloud(params: {
       month: Math.min(12, Math.max(1, Math.round(params.month))),
       year: Math.min(9999, Math.max(1, Math.round(params.year))),
       developmentLevel: Math.min(6, Math.max(1, Math.round(params.developmentLevel))),
-      stateSnapshot: params.stateSnapshot,
+      stateSnapshot: encodeCloudSnapshot(params.stateSnapshot),
       updatedAt: serverTimestamp(),
     };
 
@@ -242,7 +243,7 @@ export async function loadCitiesFromCloud(): Promise<CloudCitySummary[]> {
         month: Number(data.month || 1),
         year: Number(data.year || 1),
         developmentLevel: Number(data.developmentLevel || 1),
-        stateSnapshot: (data.stateSnapshot as Record<string, unknown>) || {},
+        stateSnapshot: decodeCloudSnapshot(data.stateSnapshot),
       };
     });
   } catch (error) {

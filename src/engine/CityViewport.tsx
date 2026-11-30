@@ -14,12 +14,23 @@ import {
   ThematicMapMode,
   TileData,
 } from '../types/game';
-import { evaluateBuildPlacement, getNavigationCache, useGameStore } from '../store/useGameStore';
+import {
+  evaluateBuildPlacement,
+  getNavigationCache,
+  getTrafficRuntimeState,
+  useGameStore,
+  validateMovePlacement,
+} from '../store/useGameStore';
+import {
+  getVehicleObb,
+  scanWorldPhysicalOverlaps,
+} from '../simulation/navigation/spatialSafety';
 import {
   CityAssetManager,
   LOCAL_ASSET_MANIFEST,
   detectGraphicsCapabilities,
   getQualityProfile,
+  normalizeLoadedAsset,
 } from './assetLoader';
 import { createProceduralTextures } from './proceduralTextures';
 import {
@@ -28,6 +39,7 @@ import {
   createBuildingMaterialLibrary,
 } from './buildingModels';
 import {
+  RoadLampGeoms,
   buildConnectedRoadNetwork,
   createContinuousTerrain,
   getTilePadElevation,
@@ -299,18 +311,75 @@ export const CityViewport: React.FC = () => {
 
     const initialState = useGameStore.getState();
     const terrainRig = createContinuousTerrain(scene, textures, initialState.tiles);
-    const envRig = createNaturalEnvironment(scene, textures, profile, isSoftwareGl, initialState.tiles);
-    const trafficAndCitizens = createTrafficAndCitizenSystem(scene, isSoftwareGl);
+    const envRig = createNaturalEnvironment(
+      scene,
+      textures,
+      profile,
+      isSoftwareGl,
+      initialState.tiles,
+      assetManager,
+    );
+    const trafficAndCitizens = createTrafficAndCitizenSystem(scene, isSoftwareGl, assetManager);
 
     const roadGroup = new THREE.Group();
     scene.add(roadGroup);
+    let roadLampGeoms: RoadLampGeoms | null = null;
     let roadBuildResult = buildConnectedRoadNetwork(
       roadGroup,
       initialState.tiles,
       textures,
       mats,
       initialState.economy.budgetTransit,
+      roadLampGeoms,
     );
+    trafficAndCitizens.syncRoads(initialState.tiles);
+
+    if (assetManager.hasRegisteredAsset(LOCAL_ASSET_MANIFEST.urban.lamp)) {
+      void assetManager.loadGltf('urban_lamp', LOCAL_ASSET_MANIFEST.urban.lamp).then((loaded) => {
+        if (!loaded || disposed) return;
+        loaded.scene.updateMatrixWorld(true);
+        let poleGeo: THREE.BufferGeometry | null = null;
+        let bulbGeo: THREE.BufferGeometry | null = null;
+        loaded.scene.traverse((child) => {
+          if ((child as THREE.Mesh).isMesh) {
+            const m = child as THREE.Mesh;
+            const matName = Array.isArray(m.material)
+              ? (m.material[0]?.name ?? '')
+              : ((m.material as THREE.Material | undefined)?.name ?? '');
+            const baked = m.geometry.clone();
+            baked.applyMatrix4(m.matrixWorld);
+            if (matName.includes('bulb') || m.name.toLowerCase().includes('bulb')) {
+              if (!bulbGeo) {
+                bulbGeo = baked;
+              } else {
+                baked.dispose();
+              }
+            } else if (!poleGeo) {
+              poleGeo = baked;
+            } else {
+              baked.dispose();
+            }
+          }
+        });
+        assetManager.releaseInstance(loaded.scene);
+        if (poleGeo && bulbGeo) {
+          roadLampGeoms = { poleGeo, bulbGeo };
+          const latest = useGameStore.getState();
+          roadBuildResult.dispose();
+          roadBuildResult = buildConnectedRoadNetwork(
+            roadGroup,
+            latest.tiles,
+            textures,
+            mats,
+            latest.economy.budgetTransit,
+            roadLampGeoms,
+          );
+        } else {
+          (poleGeo as THREE.BufferGeometry | null)?.dispose();
+          (bulbGeo as THREE.BufferGeometry | null)?.dispose();
+        }
+      });
+    }
 
     const buildingsGroup = new THREE.Group();
     scene.add(buildingsGroup);
@@ -409,18 +478,37 @@ export const CityViewport: React.FC = () => {
     const spotDebugMat = new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.9 });
     const npcCapsuleDebugMat = new THREE.LineBasicMaterial({ color: 0x06b6d4, transparent: true, opacity: 0.85 });
     const npcTrailDebugMat = new THREE.LineBasicMaterial({ color: 0xa855f7, transparent: true, opacity: 0.75 });
-    const collisionHitDebugMat = new THREE.LineBasicMaterial({ color: 0xff2244, transparent: true, opacity: 0.95 });
+    const collisionHitDebugMat = new THREE.LineBasicMaterial({ color: 0xff8800, transparent: true, opacity: 0.9 });
+    const vehObbDebugMat = new THREE.LineBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.92 });
+    const intResDebugMat = new THREE.LineBasicMaterial({ color: 0xfacc15, transparent: true, opacity: 0.92 });
+    const realOverlapDebugMat = new THREE.LineBasicMaterial({ color: 0xff1e42, transparent: true, opacity: 0.98 });
 
     const dynNpcGeo = new THREE.BufferGeometry();
     const dynTrailGeo = new THREE.BufferGeometry();
     const dynHitGeo = new THREE.BufferGeometry();
+    const dynVehObbGeo = new THREE.BufferGeometry();
+    const dynIntResGeo = new THREE.BufferGeometry();
+    const dynRealOverlapGeo = new THREE.BufferGeometry();
     const dynNpcLines = new THREE.LineSegments(dynNpcGeo, npcCapsuleDebugMat);
     const dynTrailLines = new THREE.LineSegments(dynTrailGeo, npcTrailDebugMat);
     const dynHitLines = new THREE.LineSegments(dynHitGeo, collisionHitDebugMat);
+    const dynVehObbLines = new THREE.LineSegments(dynVehObbGeo, vehObbDebugMat);
+    const dynIntResLines = new THREE.LineSegments(dynIntResGeo, intResDebugMat);
+    const dynRealOverlapLines = new THREE.LineSegments(dynRealOverlapGeo, realOverlapDebugMat);
     dynNpcLines.frustumCulled = false;
     dynTrailLines.frustumCulled = false;
     dynHitLines.frustumCulled = false;
-    debugDynamicGroup.add(dynNpcLines, dynTrailLines, dynHitLines);
+    dynVehObbLines.frustumCulled = false;
+    dynIntResLines.frustumCulled = false;
+    dynRealOverlapLines.frustumCulled = false;
+    debugDynamicGroup.add(
+      dynNpcLines,
+      dynTrailLines,
+      dynHitLines,
+      dynVehObbLines,
+      dynIntResLines,
+      dynRealOverlapLines,
+    );
 
     let lastDebugGridVersion = -1;
 
@@ -533,11 +621,16 @@ export const CityViewport: React.FC = () => {
     };
 
     const updateDynamicDebugOverlay = (
+      tiles: TileData[],
       citizens: typeof initialState.citizens,
+      vehicles: typeof initialState.vehicles,
     ) => {
       const npcVerts: number[] = [];
       const trailVerts: number[] = [];
       const hitVerts: number[] = [];
+      const vehObbVerts: number[] = [];
+      const intResVerts: number[] = [];
+      const realOverlapVerts: number[] = [];
       const capR = 0.06 * TILE_WORLD_SIZE;
       const segs = 10;
 
@@ -579,6 +672,50 @@ export const CityViewport: React.FC = () => {
         }
       }
 
+      // Vehicle SAT OBB bounding rectangles
+      for (let vi = 0; vi < vehicles.length; vi++) {
+        const obb = getVehicleObb(vehicles[vi]);
+        const [vwx, vwz] = tileToWorld(obb.x, obb.z);
+        const hw = obb.halfW * TILE_WORLD_SIZE;
+        const hd = obb.halfD * TILE_WORLD_SIZE;
+        const c = Math.cos(obb.rotationRad);
+        const s = Math.sin(obb.rotationRad);
+        const p0x = vwx - hw * c - hd * s;
+        const p0z = vwz + hw * s - hd * c;
+        const p1x = vwx + hw * c - hd * s;
+        const p1z = vwz - hw * s - hd * c;
+        const p2x = vwx + hw * c + hd * s;
+        const p2z = vwz - hw * s + hd * c;
+        const p3x = vwx - hw * c + hd * s;
+        const p3z = vwz + hw * s + hd * c;
+        const vy = 0.28;
+        vehObbVerts.push(
+          p0x, vy, p0z, p1x, vy, p1z,
+          p1x, vy, p1z, p2x, vy, p2z,
+          p2x, vy, p2z, p3x, vy, p3z,
+          p3x, vy, p3z, p0x, vy, p0z,
+        );
+      }
+
+      // Active dynamic intersection reservations
+      const trafficRt = getTrafficRuntimeState();
+      for (const res of trafficRt.reservedIntersections.values()) {
+        const parts = res.tileKey.split(',');
+        const rx = Number(parts[0]);
+        const rz = Number(parts[1]);
+        if (!Number.isFinite(rx) || !Number.isFinite(rz)) continue;
+        const [iwx, iwz] = tileToWorld(rx, rz);
+        const r = 0.48;
+        const iy = 0.35;
+        intResVerts.push(
+          iwx - r, iy, iwz - r, iwx + r, iy, iwz - r,
+          iwx + r, iy, iwz - r, iwx + r, iy, iwz + r,
+          iwx + r, iy, iwz + r, iwx - r, iy, iwz + r,
+          iwx - r, iy, iwz + r, iwx - r, iy, iwz - r,
+          iwx, iy, iwz, iwx + res.dirX * 0.42, iy, iwz + res.dirZ * 0.42,
+        );
+      }
+
       const nav = getNavigationCache();
       for (const col of nav.worldRegistry.recentCollisions) {
         const [hx, hz] = tileToWorld(col.x, col.z);
@@ -588,12 +725,46 @@ export const CityViewport: React.FC = () => {
         );
       }
 
+      // Real simultaneous physical overlaps (strictly distinct from prevented collisionHits)
+      const overlapReport = scanWorldPhysicalOverlaps(tiles, nav.worldRegistry, citizens, vehicles);
+      for (let oi = 0; oi < overlapReport.items.length; oi++) {
+        const item = overlapReport.items[oi];
+        const [ox, oz] = tileToWorld(item.x, item.z);
+        const or = 0.24;
+        const oy = 0.48;
+        for (let s = 0; s < 8; s++) {
+          const a0 = (s / 8) * Math.PI * 2;
+          const a1 = ((s + 1) / 8) * Math.PI * 2;
+          realOverlapVerts.push(
+            ox + Math.cos(a0) * or, oy, oz + Math.sin(a0) * or,
+            ox + Math.cos(a1) * or, oy, oz + Math.sin(a1) * or,
+          );
+        }
+      }
+
       dynNpcGeo.setAttribute('position', new THREE.Float32BufferAttribute(npcVerts, 3));
       dynNpcGeo.computeBoundingSphere();
       dynTrailGeo.setAttribute('position', new THREE.Float32BufferAttribute(trailVerts, 3));
       dynTrailGeo.computeBoundingSphere();
       dynHitGeo.setAttribute('position', new THREE.Float32BufferAttribute(hitVerts, 3));
       dynHitGeo.computeBoundingSphere();
+      dynVehObbGeo.setAttribute('position', new THREE.Float32BufferAttribute(vehObbVerts, 3));
+      dynVehObbGeo.computeBoundingSphere();
+      dynIntResGeo.setAttribute('position', new THREE.Float32BufferAttribute(intResVerts, 3));
+      dynIntResGeo.computeBoundingSphere();
+      dynRealOverlapGeo.setAttribute('position', new THREE.Float32BufferAttribute(realOverlapVerts, 3));
+      dynRealOverlapGeo.computeBoundingSphere();
+    };
+
+    const computeInfraTopoSignature = (tiles: TileData[], transitBudget: number): string => {
+      const parts: string[] = [transitBudget < 0.75 ? '0' : '1'];
+      for (let i = 0; i < tiles.length; i++) {
+        const t = tiles[i];
+        parts.push(
+          `${t.road === 'avenida' ? 'A' : t.road === 'rua' ? 'R' : 'N'}${t.busStop ? 'B' : ''}${t.terrain[0]}${t.building ? '1' : '0'}${t.conflict ? 'C' : ''}`,
+        );
+      }
+      return parts.join('|');
     };
 
     let lastGhostKey = '';
@@ -602,32 +773,77 @@ export const CityViewport: React.FC = () => {
     let lastThematicMode: ThematicMapMode = initialState.thematicMode;
     let lastShowGridLines = false;
     let lastCameraMode: CameraMode = initialState.cameraMode;
-    let gridSyncSerial = 0;
+    let lastInfraTopoSignature = computeInfraTopoSignature(
+      initialState.tiles,
+      initialState.economy.budgetTransit,
+    );
+    let tileSyncCounter = 0;
+    const tileVisualCache = new Map<
+      number,
+      { signature: string; group: THREE.Object3D; serial: number }
+    >();
+
+    const computeTileVisualSignature = (tile: TileData): string => {
+      if (tile.building) {
+        const b = tile.building;
+        const stage = b.constructionStage ?? 'operational';
+        const progressBucket =
+          stage === 'operational' ? 10 : Math.round((b.constructionProgress ?? 100) / 10);
+        const poor = b.condition < 48 || tile.pollution > 36 ? '1' : '0';
+        const consBucket = `${b.conservationState ?? ''}:${Math.floor((b.condition ?? 90) / 25)}`;
+        return `B:${b.id}:${b.type}:${b.level}:${b.rotation}:${stage}:${progressBucket}:${b.powered ? 1 : 0}:${b.watered ? 1 : 0}:${poor}:${consBucket}:${tile.plannedDistrict ? 1 : 0}`;
+      }
+      if (tile.conflict) {
+        return `C:${tile.conflict.id}`;
+      }
+      return '';
+    };
 
     const syncGridVisuals = (tiles: TileData[], thematicMode: ThematicMapMode, showGridLines: boolean) => {
-      const currentSerial = ++gridSyncSerial;
       const latestEconomy = useGameStore.getState().economy;
+      const infraSig = computeInfraTopoSignature(tiles, latestEconomy.budgetTransit);
 
-      terrainRig.updateTerrainForTiles(tiles);
-      terrainRig.updateGridOverlay(tiles, thematicMode, showGridLines);
-
-      roadBuildResult.dispose();
-      roadBuildResult = buildConnectedRoadNetwork(
-        roadGroup,
-        tiles,
-        textures,
-        mats,
-        latestEconomy.budgetTransit,
-      );
-
-      envRig.syncVegetationForTiles(tiles);
-      trafficAndCitizens.syncRoads(tiles);
-
-      while (buildingsGroup.children.length > 0) {
-        buildingsGroup.remove(buildingsGroup.children[0]);
+      if (infraSig !== lastInfraTopoSignature) {
+        lastInfraTopoSignature = infraSig;
+        terrainRig.updateTerrainForTiles(tiles);
+        roadBuildResult.dispose();
+        roadBuildResult = buildConnectedRoadNetwork(
+          roadGroup,
+          tiles,
+          textures,
+          mats,
+          latestEconomy.budgetTransit,
+          roadLampGeoms,
+        );
+        envRig.syncVegetationForTiles(tiles);
+        trafficAndCitizens.syncRoads(tiles);
       }
 
-      for (const tile of tiles) {
+      const liveState = useGameStore.getState();
+      terrainRig.updateGridOverlay(tiles, thematicMode, showGridLines, {
+        households: liveState.households,
+        citizens: liveState.citizens,
+      });
+
+      for (let idx = 0; idx < tiles.length; idx++) {
+        const tile = tiles[idx];
+        const nextSig = computeTileVisualSignature(tile);
+        const cached = tileVisualCache.get(idx);
+
+        if (cached && cached.signature === nextSig) {
+          continue;
+        }
+
+        if (cached) {
+          buildingsGroup.remove(cached.group);
+          if (cached.group.userData?.isClonedGltf) {
+            assetManager.releaseInstance(cached.group);
+          }
+          tileVisualCache.delete(idx);
+        }
+
+        if (!nextSig) continue;
+
         const [wx, wz] = tileToWorld(tile.x, tile.z);
         const padY = getTilePadElevation(tile);
 
@@ -636,6 +852,7 @@ export const CityViewport: React.FC = () => {
           const bGroup = buildProceduralBuildingMesh(b.type, b.level, mats, {
             seed: b.variantSeed ?? tile.x * 37 + tile.z * 97 + b.rotation * 13,
             condition: b.condition,
+            conservationState: b.conservationState,
             pollution: tile.pollution,
             powered: b.powered,
             watered: b.watered,
@@ -657,21 +874,86 @@ export const CityViewport: React.FC = () => {
           });
           buildingsGroup.add(bGroup);
 
-          // Optional registered local GLTF override (never fires 404 if manifest entry is absent)
+          const tileSerial = ++tileSyncCounter;
+          tileVisualCache.set(idx, {
+            signature: nextSig,
+            group: bGroup,
+            serial: tileSerial,
+          });
+
+          // Registered local GLTF override for operational buildings (construction uses procedural scaffolding)
           const gltfUrl = LOCAL_ASSET_MANIFEST.buildings[b.type];
-          if (assetManager.hasRegisteredAsset(gltfUrl)) {
-            void assetManager.loadGltf(`bldg_${b.type}`, gltfUrl).then((loaded) => {
-              if (!loaded || disposed || currentSerial !== gridSyncSerial) return;
-              buildingsGroup.remove(bGroup);
-              loaded.scene.position.set(wx, padY, wz);
-              loaded.scene.rotation.y = b.rotation * (Math.PI / 2);
-              buildingsGroup.add(loaded.scene);
-            });
+          const isOperational = !b.constructionStage || b.constructionStage === 'operational';
+          if (isOperational && assetManager.hasRegisteredAsset(gltfUrl)) {
+            void assetManager
+              .loadGltf(`bldg_${b.type}`, gltfUrl, { cloneMaterials: true })
+              .then((loaded) => {
+                if (!loaded) return;
+                if (disposed) {
+                  assetManager.releaseInstance(loaded.scene);
+                  return;
+                }
+                const latestEntry = tileVisualCache.get(idx);
+                if (!latestEntry || latestEntry.serial !== tileSerial) {
+                  assetManager.releaseInstance(loaded.scene);
+                  return;
+                }
+                buildingsGroup.remove(latestEntry.group);
+                normalizeLoadedAsset(loaded.scene, {
+                  maxWidth: 1.88,
+                  maxDepth: 1.88,
+                  groundY: 0,
+                });
+                if (b.level > 1) {
+                  loaded.scene.scale.y *= 1 + (b.level - 1) * 0.14;
+                }
+                const vSeed = Math.abs(Math.round(b.variantSeed ?? tile.x * 41 + tile.z * 83));
+                const wallShiftH = ((vSeed % 7) - 3) * 0.018;
+                const wallShiftL = (((vSeed >> 2) % 5) - 2) * 0.025;
+                const roofShiftH = (((vSeed >> 3) % 5) - 2) * 0.015;
+                const degFactor =
+                  b.condition < 15 || b.conservationState === 'abandonado'
+                    ? 0.56
+                    : b.condition < 35 || b.conservationState === 'precario'
+                      ? 0.72
+                      : b.condition < 65 || b.conservationState === 'desgastado'
+                        ? 0.88
+                        : 1;
+                loaded.scene.traverse((child) => {
+                  if ((child as THREE.Mesh).isMesh) {
+                    const m = child as THREE.Mesh;
+                    m.castShadow = profile.shadowsEnabled;
+                    m.receiveShadow = profile.shadowsEnabled;
+                    const matList = Array.isArray(m.material) ? m.material : [m.material];
+                    for (const mat of matList) {
+                      if (!mat || !('color' in mat)) continue;
+                      const std = mat as THREE.MeshStandardMaterial;
+                      if (std.name === 'mat_wall' || std.name === 'mat_tower') {
+                        std.color.offsetHSL(wallShiftH, 0.02, wallShiftL);
+                        if (degFactor < 1) std.color.multiplyScalar(degFactor);
+                      } else if (std.name === 'mat_roof' || std.name === 'mat_awning' || std.name === 'mat_accent') {
+                        std.color.offsetHSL(roofShiftH, 0.03, -wallShiftL * 0.4);
+                        if (degFactor < 0.85) std.color.multiplyScalar(degFactor + 0.08);
+                      }
+                    }
+                  }
+                });
+                loaded.scene.position.set(wx, padY, wz);
+                loaded.scene.rotation.y = b.rotation * (Math.PI / 2);
+                loaded.scene.userData.isClonedGltf = true;
+                buildingsGroup.add(loaded.scene);
+                latestEntry.group = loaded.scene;
+              });
           }
         } else if (tile.conflict) {
           const cGroup = buildConflictMarkerMesh(mats);
           cGroup.position.set(wx, padY, wz);
           buildingsGroup.add(cGroup);
+          tileVisualCache.set(idx, {
+            signature: nextSig,
+            group: cGroup,
+            serial: ++tileSyncCounter,
+          });
         }
       }
     };
@@ -834,11 +1116,20 @@ export const CityViewport: React.FC = () => {
     window.addEventListener('keyup', onKeyUp);
 
     let activeCamGoal: { target: THREE.Vector3; pos?: THREE.Vector3 } | null = null;
+    let contemplativeTourActive = false;
+    let contemplativeTimer = 0;
+    let contemplativeSpotIdx = 0;
     let lastCamNonce = 0;
     let lastMinimapSyncTime = 0;
+    const initialCamPos = camera.position.clone();
+    const initialCamTarget = controls.target.clone();
+    let userMovedCamera = false;
+    let cameraTutorialDone = initialState.tutorialProgress.cameraMoved;
 
     controls.addEventListener('start', () => {
       activeCamGoal = null;
+      contemplativeTourActive = false;
+      userMovedCamera = true;
     });
 
     const onResize = () => {
@@ -867,6 +1158,10 @@ export const CityViewport: React.FC = () => {
       if (disposed || isContextLost) return;
       const gl = renderer.getContext() as WebGL2RenderingContext | null;
       if (!gl || gl.isContextLost()) return;
+      if (typeof gl.fenceSync !== 'function') {
+        timeoutId = window.setTimeout(cb, 75);
+        return;
+      }
       const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
       gl.flush();
       const poll = () => {
@@ -884,7 +1179,13 @@ export const CityViewport: React.FC = () => {
         if (status === gl.UNSIGNALED) {
           timeoutId = window.setTimeout(poll, 5);
         } else {
-          if (sync) gl.deleteSync(sync);
+          if (sync) {
+            try {
+              gl.deleteSync(sync);
+            } catch {
+              // Ignore sync cleanup on lost context
+            }
+          }
           timeoutId = window.setTimeout(cb, 75);
         }
       };
@@ -922,7 +1223,10 @@ export const CityViewport: React.FC = () => {
         updated.thematicMode !== lastThematicMode ||
         showGridLines !== lastShowGridLines
       ) {
-        terrainRig.updateGridOverlay(updated.tiles, updated.thematicMode, showGridLines);
+        terrainRig.updateGridOverlay(updated.tiles, updated.thematicMode, showGridLines, {
+          households: updated.households,
+          citizens: updated.citizens,
+        });
         lastThematicVersion = updated.thematicVersion;
         lastThematicMode = updated.thematicMode;
         lastShowGridLines = showGridLines;
@@ -975,16 +1279,47 @@ export const CityViewport: React.FC = () => {
         updated.timeConfig.pedestrianDensity,
         controls.target,
         profile.citizenDetailDistance,
+        simPaused ? 1 : updated.simAlpha,
       );
 
-      // Update optional procedural ambient audio
-      ambientAudioEngine.update(
-        updated.timeConfig.ambientAudioEnabled,
-        updated.timeConfig.ambientVolume,
-        updated.hourOfDay,
+      // Update optional camera-spatialized procedural ambient audio
+      let greenTiles = 0;
+      let nearFountainOrWater = false;
+      const focusCoords = worldToTile(controls.target.x, controls.target.z);
+      const focusTx = focusCoords ? focusCoords[0] : Math.floor(GRID_SIZE / 2);
+      const focusTz = focusCoords ? focusCoords[1] : Math.floor(GRID_SIZE / 2);
+      for (let ti = 0; ti < updated.tiles.length; ti++) {
+        const t = updated.tiles[ti];
+        const isGreen = t.building?.type === 'praca' || t.building?.type === 'parque';
+        if (isGreen) greenTiles += 1;
+        if ((isGreen || t.terrain === 'waterfront') && Math.hypot(t.x - focusTx, t.z - focusTz) <= 3.2) {
+          nearFountainOrWater = true;
+        }
+      }
+      let nearbyVehicles = 0;
+      for (let vi = 0; vi < updated.vehicles.length; vi++) {
+        const v = updated.vehicles[vi];
+        if (Math.hypot(v.x - focusTx, v.z - focusTz) <= 4.5) nearbyVehicles += 1;
+      }
+      let nearbyPedestrians = 0;
+      for (let ci = 0; ci < updated.citizens.length; ci++) {
+        const c = updated.citizens[ci];
+        if (!c.insideBuildingId && Math.hypot(c.x - focusTx, c.z - focusTz) <= 4.0) {
+          nearbyPedestrians += 1;
+        }
+      }
+      ambientAudioEngine.updateSpatial({
+        enabled: updated.timeConfig.ambientAudioEnabled,
+        volume: updated.timeConfig.ambientVolume,
+        hourOfDay: updated.hourOfDay,
         dt,
-        updated.tiles.filter((t) => t.building?.type === 'praca' || t.building?.type === 'parque').length,
-      );
+        greenTiles,
+        cameraHeight: Math.max(1.5, camera.position.y),
+        nearbyVehicles,
+        nearbyPedestrians,
+        nearFountainOrWater,
+        isPaused: simPaused,
+      });
 
       // FPS reporting for diagnostics HUD
       fpsAccumulator += dt;
@@ -1002,7 +1337,7 @@ export const CityViewport: React.FC = () => {
           rebuildDebugGraphLines();
           lastDebugGridVersion = updated.gridVersion;
         }
-        updateDynamicDebugOverlay(updated.citizens);
+        updateDynamicDebugOverlay(updated.tiles, updated.citizens, updated.vehicles);
       }
 
       // Selection Rings & Citizen Planned Route Line
@@ -1018,8 +1353,11 @@ export const CityViewport: React.FC = () => {
 
       if (updated.selectedCitizenId) {
         const cit = updated.citizens.find((c) => c.id === updated.selectedCitizenId);
-        if (cit) {
-          const [wx, wz] = tileToWorld(cit.x, cit.z);
+        if (cit && Number.isFinite(cit.x) && Number.isFinite(cit.z)) {
+          const a = simPaused ? 1 : updated.simAlpha;
+          const cx = cit.prevX !== undefined ? THREE.MathUtils.lerp(cit.prevX, cit.x, a) : cit.x;
+          const cz = cit.prevZ !== undefined ? THREE.MathUtils.lerp(cit.prevZ, cit.z, a) : cit.z;
+          const [wx, wz] = tileToWorld(cx, cz);
           const cy = groundHeightAt(wx, wz, updated.tiles) + 0.05;
           citizenRing.position.set(wx, cy, wz);
           citizenRing.visible = !cit.insideBuildingId;
@@ -1061,6 +1399,11 @@ export const CityViewport: React.FC = () => {
             : updated.tiles[updated.moveSourceTile!.z * GRID_SIZE + updated.moveSourceTile!.x]?.building?.type;
 
         if (previewType) {
+          const placementOpts = {
+            registry: getNavigationCache().worldRegistry,
+            citizens: updated.citizens,
+            vehicles: updated.vehicles,
+          };
           const placement =
             updated.activeTool === 'build'
               ? evaluateBuildPlacement(
@@ -1072,10 +1415,30 @@ export const CityViewport: React.FC = () => {
                   updated.developmentLevel,
                   updated.manualBuildRotated,
                   updated.buildRotation,
+                  placementOpts,
                 )
               : null;
 
-          const effectiveRotation = placement ? placement.effectiveRotation : updated.buildRotation;
+          const moveEval =
+            updated.activeTool === 'move' && updated.moveSourceTile
+              ? validateMovePlacement(
+                  updated.tiles,
+                  updated.moveSourceTile.x,
+                  updated.moveSourceTile.z,
+                  hx,
+                  hz,
+                  updated.economy.treasury,
+                  updated.manualBuildRotated,
+                  updated.buildRotation,
+                  placementOpts,
+                )
+              : null;
+
+          const effectiveRotation = placement
+            ? placement.effectiveRotation
+            : moveEval
+              ? moveEval.effectiveRotation
+              : updated.buildRotation;
           const ghostKey = `${previewType}_${effectiveRotation}`;
           if (ghostKey !== lastGhostKey) {
             while (ghostBuildingGroup.children.length > 0) {
@@ -1116,15 +1479,7 @@ export const CityViewport: React.FC = () => {
             lastGhostKey = ghostKey;
           }
 
-          const isValid = placement
-            ? placement.valid
-            : Boolean(
-                tile &&
-                  !tile.building &&
-                  !tile.conflict &&
-                  tile.road === 'none' &&
-                  (tile.terrain !== 'waterfront' || BUILDING_CATALOG[previewType].category === 'leisure'),
-              );
+          const isValid = placement ? placement.valid : Boolean(moveEval?.valid);
 
           const statusHex = isValid ? 0x22c55e : 0xef4444;
           (ghostPad.material as THREE.MeshBasicMaterial).color.setHex(statusHex);
@@ -1184,6 +1539,8 @@ export const CityViewport: React.FC = () => {
         keys['ArrowRight']
       ) {
         activeCamGoal = null;
+        contemplativeTourActive = false;
+        userMovedCamera = true;
         camera.getWorldDirection(_vec3);
         _vec3.y = 0;
         if (_vec3.lengthSq() > 0.0001) _vec3.normalize();
@@ -1220,6 +1577,10 @@ export const CityViewport: React.FC = () => {
       if (updated.cameraCommand && updated.cameraCommand.nonce !== lastCamNonce) {
         lastCamNonce = updated.cameraCommand.nonce;
         const cmd = updated.cameraCommand;
+        if (cmd.type !== 'reset') {
+          userMovedCamera = true;
+        }
+        contemplativeTourActive = false;
         if (cmd.type === 'reset') {
           activeCamGoal = {
             target: new THREE.Vector3(0, 0.1, 0),
@@ -1243,10 +1604,10 @@ export const CityViewport: React.FC = () => {
               pos: anchor.clone().add(new THREE.Vector3(6.0, 4.8, 6.0)),
             };
           } else if (cmd.preset === 'contemplative') {
-            activeCamGoal = {
-              target: anchor,
-              pos: anchor.clone().add(new THREE.Vector3(15.5, 5.8, -12.5)),
-            };
+            contemplativeTourActive = true;
+            contemplativeTimer = 0;
+            contemplativeSpotIdx = 0;
+            activeCamGoal = null;
           }
         } else if (cmd.type === 'focus_tile' && cmd.x !== undefined && cmd.z !== undefined) {
           const [wx, wz] = tileToWorld(cmd.x, cmd.z);
@@ -1283,20 +1644,25 @@ export const CityViewport: React.FC = () => {
         }
       }
 
-      // Follow Mode (Citizen or Vehicle) vs Goal Transition
+      // Follow Mode (Citizen or Vehicle) vs Contemplative Tour vs Goal Transition
       if (updated.followedCitizenId) {
+        contemplativeTourActive = false;
         const cit = updated.citizens.find((c) => c.id === updated.followedCitizenId);
-        if (cit) {
-          const [wx, wz] = tileToWorld(cit.x, cit.z);
+        if (cit && Number.isFinite(cit.x) && Number.isFinite(cit.z)) {
+          const a = simPaused ? 1 : updated.simAlpha;
+          const cx = cit.prevX !== undefined ? THREE.MathUtils.lerp(cit.prevX, cit.x, a) : cit.x;
+          const cz = cit.prevZ !== undefined ? THREE.MathUtils.lerp(cit.prevZ, cit.z, a) : cit.z;
+          const [wx, wz] = tileToWorld(cx, cz);
           const gy = groundHeightAt(wx, wz, updated.tiles);
-          controls.target.x = THREE.MathUtils.damp(controls.target.x, wx, 6, dt);
-          controls.target.y = THREE.MathUtils.damp(controls.target.y, gy + 0.3, 6, dt);
-          controls.target.z = THREE.MathUtils.damp(controls.target.z, wz, 6, dt);
-          camera.position.x = THREE.MathUtils.damp(camera.position.x, wx + 6.5, 4, dt);
-          camera.position.y = THREE.MathUtils.damp(camera.position.y, gy + 7.2, 4, dt);
-          camera.position.z = THREE.MathUtils.damp(camera.position.z, wz + 6.5, 4, dt);
+          controls.target.x = THREE.MathUtils.damp(controls.target.x, wx, 6.5, dt);
+          controls.target.y = THREE.MathUtils.damp(controls.target.y, gy + 0.34, 6.5, dt);
+          controls.target.z = THREE.MathUtils.damp(controls.target.z, wz, 6.5, dt);
+          camera.position.x = THREE.MathUtils.damp(camera.position.x, wx + 6.2, 4.2, dt);
+          camera.position.y = THREE.MathUtils.damp(camera.position.y, gy + 6.8, 4.2, dt);
+          camera.position.z = THREE.MathUtils.damp(camera.position.z, wz + 6.2, 4.2, dt);
         }
       } else if (updated.followedVehicleId) {
+        contemplativeTourActive = false;
         const veh = trafficAndCitizens.getVehicleById(updated.followedVehicleId);
         if (veh) {
           const gy = groundHeightAt(veh.x, veh.z, updated.tiles);
@@ -1309,6 +1675,42 @@ export const CityViewport: React.FC = () => {
           camera.position.y = THREE.MathUtils.damp(camera.position.y, gy + 5.2, 4.5, dt);
           camera.position.z = THREE.MathUtils.damp(camera.position.z, veh.z - vDirZ * 5.2 + 3.2, 4.5, dt);
         }
+      } else if (contemplativeTourActive) {
+        contemplativeTimer += dt;
+        const hotspots: { x: number; z: number; dist: number; height: number }[] = [];
+        const pracaTile = updated.tiles.find((t) => t.building?.type === 'praca' || t.building?.type === 'parque');
+        if (pracaTile) hotspots.push({ x: pracaTile.x, z: pracaTile.z, dist: 7.5, height: 4.8 });
+        const cafeTile = updated.tiles.find((t) => t.building?.type === 'padaria' || t.building?.type === 'restaurante');
+        if (cafeTile) hotspots.push({ x: cafeTile.x, z: cafeTile.z, dist: 7.2, height: 4.6 });
+        if (updated.socialInteractions.length > 0) {
+          const soc = updated.socialInteractions[0];
+          hotspots.push({ x: soc.x, z: soc.z, dist: 6.4, height: 4.1 });
+        }
+        const homeTile = updated.tiles.find((t) => t.building?.type === 'casa_media' || t.building?.type === 'casa_popular');
+        if (homeTile) hotspots.push({ x: homeTile.x, z: homeTile.z, dist: 8.2, height: 5.2 });
+        const civicTile = updated.tiles.find((t) => t.building?.type === 'prefeitura');
+        if (civicTile) hotspots.push({ x: civicTile.x, z: civicTile.z, dist: 9.2, height: 5.8 });
+        if (hotspots.length === 0) {
+          hotspots.push({ x: 11, z: 11, dist: 11, height: 6.5 });
+        }
+        const slotDuration = 9.0;
+        if (contemplativeTimer >= slotDuration) {
+          contemplativeTimer -= slotDuration;
+          contemplativeSpotIdx = (contemplativeSpotIdx + 1) % hotspots.length;
+        }
+        const spot = hotspots[contemplativeSpotIdx % hotspots.length];
+        const [wx, wz] = tileToWorld(spot.x, spot.z);
+        const gy = groundHeightAt(wx, wz, updated.tiles);
+        const orbitAngle = elapsedSec * 0.16 + contemplativeSpotIdx * 1.3;
+        const desiredCamX = wx + Math.cos(orbitAngle) * spot.dist;
+        const desiredCamZ = wz + Math.sin(orbitAngle) * spot.dist;
+        const desiredCamY = gy + spot.height;
+        controls.target.x = THREE.MathUtils.damp(controls.target.x, wx, 2.2, dt);
+        controls.target.y = THREE.MathUtils.damp(controls.target.y, gy + 0.35, 2.2, dt);
+        controls.target.z = THREE.MathUtils.damp(controls.target.z, wz, 2.2, dt);
+        camera.position.x = THREE.MathUtils.damp(camera.position.x, desiredCamX, 1.8, dt);
+        camera.position.y = THREE.MathUtils.damp(camera.position.y, desiredCamY, 1.8, dt);
+        camera.position.z = THREE.MathUtils.damp(camera.position.z, desiredCamZ, 1.8, dt);
       } else if (activeCamGoal) {
         controls.target.x = THREE.MathUtils.damp(controls.target.x, activeCamGoal.target.x, 6, dt);
         controls.target.y = THREE.MathUtils.damp(controls.target.y, activeCamGoal.target.y, 6, dt);
@@ -1337,6 +1739,16 @@ export const CityViewport: React.FC = () => {
       }
       if (camera.position.y < minCamY) {
         camera.position.y = minCamY;
+      }
+
+      if (!cameraTutorialDone && userMovedCamera) {
+        if (
+          camera.position.distanceTo(initialCamPos) > 0.35 ||
+          controls.target.distanceTo(initialCamTarget) > 0.35
+        ) {
+          cameraTutorialDone = true;
+          updated.markTutorialStep('cameraMoved');
+        }
       }
 
       // Throttled camera tile sync for the 2D tactical minimap
@@ -1386,7 +1798,19 @@ export const CityViewport: React.FC = () => {
       canvas.removeEventListener('webglcontextrestored', onContextRestored);
 
       while (roadGroup.children.length > 0) roadGroup.remove(roadGroup.children[0]);
+      for (const entry of tileVisualCache.values()) {
+        buildingsGroup.remove(entry.group);
+        if (entry.group.userData?.isClonedGltf) {
+          assetManager.releaseInstance(entry.group);
+        }
+      }
+      tileVisualCache.clear();
       while (buildingsGroup.children.length > 0) buildingsGroup.remove(buildingsGroup.children[0]);
+      if (roadLampGeoms) {
+        roadLampGeoms.poleGeo.dispose();
+        roadLampGeoms.bulbGeo.dispose();
+        roadLampGeoms = null;
+      }
       while (ghostBuildingGroup.children.length > 0) {
         ghostBuildingGroup.remove(ghostBuildingGroup.children[0]);
       }
@@ -1434,6 +1858,9 @@ export const CityViewport: React.FC = () => {
       dynNpcGeo.dispose();
       dynTrailGeo.dispose();
       dynHitGeo.dispose();
+      dynVehObbGeo.dispose();
+      dynIntResGeo.dispose();
+      dynRealOverlapGeo.dispose();
       pedDebugMat.dispose();
       roadDebugMat.dispose();
       colliderDebugMat.dispose();
@@ -1441,6 +1868,9 @@ export const CityViewport: React.FC = () => {
       npcCapsuleDebugMat.dispose();
       npcTrailDebugMat.dispose();
       collisionHitDebugMat.dispose();
+      vehObbDebugMat.dispose();
+      intResDebugMat.dispose();
+      realOverlapDebugMat.dispose();
       renderer.dispose();
       if (canvas.parentElement === container) {
         container.removeChild(canvas);

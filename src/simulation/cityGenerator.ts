@@ -14,7 +14,10 @@ import {
   TileData,
 } from '../types/game';
 import { computeBuildingAccess, computeFacingRoadRotation } from './navigation/obstacleSystem';
+import { buildUrbanWorldRegistry, isCircleBlocked } from './navigation/worldRegistry';
+import { WORLD_SCALE } from './worldScale';
 import { assignPersonality, assignScheduleProfile } from './agents/citizenSchedule';
+import { buildCitizenAppearance, recordCitizenLifeEvent } from './agents/citizenHistory';
 import { inferBuildingZone } from './urban/zoningEngine';
 
 const FIRST_NAMES = [
@@ -64,6 +67,16 @@ export function createCitizenAgent(
   const age = index % 11 === 0 ? 12 + (index % 5) : index % 14 === 0 ? 66 + (index % 10) : 19 + ((index * 11) % 44);
   const effectiveWorkId = age >= 18 && age < 64 ? workBuildingId : null;
   const effectiveWorkName = effectiveWorkId ? workBuildingName : null;
+  const salary = effectiveWorkId ? baseIncome + ((index * 137) % 900) : 0;
+  const pensionIncome = age >= 64 ? 1900 : 0;
+  const employmentStatus = effectiveWorkId
+    ? 'empregado'
+    : age >= 64
+      ? 'aposentado'
+      : age < 18
+        ? 'estudante'
+        : 'desempregado';
+  const initialBalance = 450 + ((index * 211) % 1800);
 
   const baseAgent: CitizenAgent = {
     id: `cit_${index}_${Date.now().toString(36)}`,
@@ -71,7 +84,22 @@ export function createCitizenAgent(
     age,
     profession: age <= 17 ? 'Estudante' : age >= 64 ? 'Aposentado(a)' : profession,
     education,
-    income: effectiveWorkId ? baseIncome + ((index * 137) % 900) : age >= 64 ? 1900 : 0,
+    income: salary,
+    salary,
+    pensionIncome,
+    benefitsReceived: 0,
+    employmentStatus,
+    unemploymentMonths: 0,
+    debt: 0,
+    arrears: 0,
+    purchasingPower: salary > 0 || pensionIncome > 0 ? 68 : 32,
+    consumptionCapacity: salary > 0 || pensionIncome > 0 ? 58 : 24,
+    patrimony: initialBalance,
+    vulnerabilityScore: 22,
+    vulnerabilityLevel: 'baixa',
+    foodSecurityScore: 78,
+    foodSecurityState: 'segura',
+    financialHistory: [],
     employedAtId: effectiveWorkId,
     employedAtName: effectiveWorkName,
     homeTileKey,
@@ -104,7 +132,7 @@ export function createCitizenAgent(
     shirtColor: SHIRT_COLORS[index % SHIRT_COLORS.length],
     birthDay: ((index * 7) % 30) + 1,
     birthYear: Math.max(1, 1 - age),
-    balance: 450 + ((index * 211) % 1800),
+    balance: initialBalance,
     monthlyExpenses: 850 + ((index * 97) % 900),
     jobSatisfaction: effectiveWorkId ? 74 : 45,
     personality: assignPersonality(index),
@@ -119,10 +147,37 @@ export function createCitizenAgent(
     currentSpeed: 0,
     decisionCooldown: (index % 5) * 0.12,
     appearanceSeed: index * 7919 + 17,
-    history: ['Morador(a) fundador(a) de Nova Aurora.'],
+    history: [],
+    lifeEvents: [],
   };
 
   baseAgent.scheduleProfile = assignScheduleProfile(baseAgent, index);
+  baseAgent.appearance = buildCitizenAppearance(baseAgent, index);
+  recordCitizenLifeEvent(baseAgent, {
+    day: 1,
+    month: 1,
+    year: 1,
+    category: 'cidade',
+    text: 'Morador(a) fundador(a) de Nova Aurora.',
+  });
+  if (homeTileKey) {
+    recordCitizenLifeEvent(baseAgent, {
+      day: 1,
+      month: 1,
+      year: 1,
+      category: 'moradia',
+      text: 'Estabeleceu residência inicial no Bairro Piloto.',
+    });
+  }
+  if (effectiveWorkName) {
+    recordCitizenLifeEvent(baseAgent, {
+      day: 1,
+      month: 1,
+      year: 1,
+      category: 'trabalho',
+      text: `Iniciou atividades em ${effectiveWorkName}.`,
+    });
+  }
   return baseAgent;
 }
 
@@ -227,22 +282,25 @@ export function createInitialTiles(): TileData[] {
     t.building.zone = t.zone;
   };
 
-  // Starter City Hall & Essential Infrastructure
+  // Starter City Hall, Services & Neighborhood Green Spaces (Pilot Neighborhood)
   placeStarter(10, 10, 'prefeitura', 'public', 'Prefeitura Municipal', 'init_pref');
   placeStarter(8, 9, 'rede_energia', 'public', 'Autarquia de Energia', 'init_pow');
   placeStarter(8, 13, 'saneamento', 'public', 'Saneamento Municipal', 'init_wat');
+  placeStarter(10, 12, 'escola', 'public', 'Prefeitura Municipal', 'init_esc');
   placeStarter(12, 12, 'praca', 'public', 'Prefeitura Municipal', 'init_praca');
+  placeStarter(13, 12, 'parque', 'public', 'Prefeitura Municipal', 'init_parque');
 
-  // Starter Housing (capacity: 5*32 + 48 = 208 for 150 initial citizens)
+  // 6 Varied Starter Residences (2 casa_popular, 2 casa_media, 2 condominio -> capacity 400 >= 150 pop)
   placeStarter(10, 8, 'casa_popular', 'private', 'Família Ferreira', 'init_h1');
   placeStarter(12, 8, 'casa_popular', 'private', 'Família Souza', 'init_h2');
-  placeStarter(13, 8, 'casa_popular', 'private', 'Família Lima', 'init_h3');
-  placeStarter(10, 14, 'casa_popular', 'private', 'Família Rocha', 'init_h4');
-  placeStarter(12, 14, 'casa_popular', 'private', 'Família Costa', 'init_h5');
-  placeStarter(13, 10, 'casa_media', 'private', 'Família Oliveira', 'init_h6');
+  placeStarter(13, 8, 'casa_media', 'private', 'Família Lima', 'init_h3');
+  placeStarter(10, 14, 'casa_media', 'private', 'Família Rocha', 'init_h4');
+  placeStarter(12, 14, 'condominio', 'private', 'Condomínio Aurora', 'init_h5');
+  placeStarter(13, 14, 'condominio', 'private', 'Condomínio Ipê', 'init_h6');
 
-  // Starter Commerce & Light Industry (oriented toward street, industry at sector edge)
+  // Neighborhood Commerce & Light Edge Industry
   placeStarter(12, 10, 'padaria', 'private', 'Panificadora Aurora', 'init_c1');
+  placeStarter(13, 10, 'mercado', 'private', 'Mercado Municipal', 'init_c2');
   placeStarter(14, 14, 'fabrica_pequena', 'private', 'Metalúrgica Vale Verde', 'init_i1');
 
   return tiles;
@@ -251,30 +309,75 @@ export function createInitialTiles(): TileData[] {
 export function createInitialCitizens(tiles: TileData[]): CitizenAgent[] {
   const homes = tiles.filter((t) => t.building && BUILDING_CATALOG[t.building.type].housingCapacity > 0);
   const workplaces = tiles.filter((t) => t.building && BUILDING_CATALOG[t.building.type].jobsProvided > 0);
+  const communityAnchors = tiles.filter(
+    (t) =>
+      t.building &&
+      ['praca', 'parque', 'padaria', 'mercado', 'escola', 'prefeitura'].includes(t.building.type),
+  );
+  const allBuildingAnchors = tiles.filter((t) => t.building && !BUILDING_CATALOG[t.building.type].isRoad);
+  const registry = buildUrbanWorldRegistry(tiles);
+  const pedR = WORLD_SCALE.pedestrianRadiusTile;
 
+  // Spawn 24 visible living-world NPCs distributed cleanly across homes and neighborhood sidewalks with zero overlaps
   const agents: CitizenAgent[] = [];
-  for (let i = 0; i < 36; i++) {
+  for (let i = 0; i < 24; i++) {
     const home = homes[i % homes.length];
     const homeKey = `${home.x},${home.z}`;
-    const hasJob = i < 30 && workplaces.length > 0;
+    const hasJob = i < 19 && workplaces.length > 0;
     const work = hasJob ? workplaces[i % workplaces.length] : null;
-    const access = computeBuildingAccess(tiles, home);
-    const roadDirX = access.adjacentRoadTile ? access.adjacentRoadTile.x - home.x : 0;
-    const roadDirZ = access.adjacentRoadTile ? access.adjacentRoadTile.z - home.z : 1;
-    // Tangent parallel to the sidewalk curb so jitter never pushes into fences or asphalt
-    const tanX = -roadDirZ;
-    const tanZ = roadDirX;
-    const tangentJitter = ((i % 5) - 2) * 0.055;
+    const anchor = i % 3 === 0 && communityAnchors.length > 0
+      ? communityAnchors[i % communityAnchors.length]
+      : home;
+
+    let spawnX = anchor.x;
+    let spawnZ = anchor.z;
+    let spawnYaw = (i % 4) * (Math.PI / 2);
+    let placed = false;
+
+    const anchorPool = [
+      anchor,
+      ...allBuildingAnchors.filter((a) => a !== anchor),
+    ];
+
+    for (let ai = 0; ai < anchorPool.length && !placed; ai++) {
+      const candAnchor = anchorPool[(ai + i) % anchorPool.length];
+      const access = computeBuildingAccess(tiles, candAnchor);
+      const roadDirX = access.adjacentRoadTile ? access.adjacentRoadTile.x - candAnchor.x : 0;
+      const roadDirZ = access.adjacentRoadTile ? access.adjacentRoadTile.z - candAnchor.z : 1;
+      const tanX = -roadDirZ || 1;
+      const tanZ = roadDirX;
+      const candidateOffsets = [0, 0.2, -0.2, 0.36, -0.36];
+      const basePoints = [access.sidewalkPoint, access.entrancePoint];
+
+      for (const basePt of basePoints) {
+        if (placed) break;
+        for (const off of candidateOffsets) {
+          const cx = basePt.x + tanX * off;
+          const cz = basePt.z + tanZ * off;
+          if (isCircleBlocked(registry, tiles, cx, cz, pedR * 1.15).blocked) continue;
+          const tooClose = agents.some((other) => Math.hypot(other.x - cx, other.z - cz) < pedR * 2.5);
+          if (tooClose) continue;
+          spawnX = cx;
+          spawnZ = cz;
+          spawnYaw = Math.atan2(tanX, tanZ);
+          placed = true;
+          break;
+        }
+      }
+    }
+
     const agent = createCitizenAgent(
       i,
       homeKey,
       work?.building?.id || null,
       work ? BUILDING_CATALOG[work.building!.type].name : null,
-      access.sidewalkPoint.x + tanX * tangentJitter,
-      access.sidewalkPoint.z + tanZ * tangentJitter,
+      spawnX,
+      spawnZ,
       home.building?.id || null,
     );
-    agent.yaw = Math.atan2(tanX || 1, tanZ || 0);
+    agent.yaw = spawnYaw;
+    agent.lastValidX = spawnX;
+    agent.lastValidZ = spawnZ;
     agents.push(agent);
   }
   return agents;
@@ -318,21 +421,29 @@ export function createInitialEconomy(): EconomyState {
 export function createInitialIndicators(): CityIndicators {
   return {
     population: 150,
-    jobsTotal: 145,
-    employed: 88,
+    jobsTotal: 201,
+    employed: 138,
     unemploymentRate: 5.4,
-    housingCapacity: 208,
+    housingCapacity: 400,
     housingDeficit: 0,
-    popularity: 70,
-    safety: 68,
-    health: 64,
-    education: 58,
-    housingIndex: 78,
-    mobility: 72,
-    qualityOfLife: 69,
-    pollution: 9,
-    economicDevelopment: 42,
-    inequality: 28,
+    popularity: 72,
+    safety: 70,
+    health: 66,
+    education: 72,
+    housingIndex: 82,
+    mobility: 76,
+    qualityOfLife: 73,
+    pollution: 8,
+    economicDevelopment: 46,
+    inequality: 26,
+    unmetNeeds: {
+      health: 0,
+      education: 0,
+      food: 0,
+      work: 0,
+      housing: 0,
+      leisure: 0,
+    },
   };
 }
 

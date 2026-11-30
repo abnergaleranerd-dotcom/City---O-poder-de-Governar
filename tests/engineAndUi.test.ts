@@ -12,7 +12,9 @@ import { useGameStore } from '../src/store/useGameStore';
 
 test('Perfis gráficos respeitam limites de hardware e fallback de software WebGL', () => {
   const caps = detectGraphicsCapabilities();
+  const capsAgain = detectGraphicsCapabilities();
   assert.ok(['low', 'medium', 'high', 'ultra'].includes(caps.recommendedQuality));
+  assert.deepEqual(capsAgain, caps);
 
   const ultraGpu = getQualityProfile('ultra', false);
   assert.equal(ultraGpu.enablePostProcessing, true);
@@ -73,4 +75,49 @@ test('Store gerencia modos de câmera, qualidade gráfica e acompanhamento sem a
   const snap = useGameStore.getState().exportSnapshot();
   assert.equal('graphicsQuality' in snap, false);
   assert.equal('cameraMode' in snap, false);
+  assert.equal('tutorialProgress' in snap, false);
 });
+
+test('Checklist interativo de 6 passos valida ações reais do jogador no store', () => {
+  useGameStore.getState().startNewCity('Teste Tutorial', 'Prefeito Tutorial');
+  useGameStore.setState({
+    tutorialProgress: {
+      cameraMoved: false,
+      citizenInspected: false,
+      roadBuilt: false,
+      residenceBuilt: false,
+      demandChecked: false,
+      adminDecisionMade: false,
+    },
+  });
+
+  const s0 = useGameStore.getState();
+  s0.markTutorialStep('cameraMoved');
+  assert.equal(useGameStore.getState().tutorialProgress.cameraMoved, true);
+
+  s0.selectCitizen(s0.citizens[0].id);
+  assert.equal(useGameStore.getState().tutorialProgress.citizenInspected, true);
+
+  s0.setActiveLeftTab('indicators');
+  assert.equal(useGameStore.getState().tutorialProgress.demandChecked, true);
+
+  // Build a road on an empty buildable tile
+  const freeForRoad = useGameStore.getState().tiles.find(
+    (t) => !t.building && t.road === 'none' && !t.conflict && t.terrain !== 'waterfront',
+  )!;
+  useGameStore.getState().setActiveTool('build', 'rua');
+  useGameStore.getState().interactWithTile(freeForRoad.x, freeForRoad.z);
+  assert.equal(useGameStore.getState().tutorialProgress.roadBuilt, true);
+
+  // Build a residence on an empty lot
+  const freeForHouse = useGameStore.getState().tiles.find(
+    (t) => !t.building && t.road === 'none' && !t.conflict && t.terrain !== 'waterfront',
+  )!;
+  useGameStore.getState().setActiveTool('build', 'casa_popular');
+  useGameStore.getState().interactWithTile(freeForHouse.x, freeForHouse.z);
+  assert.equal(useGameStore.getState().tutorialProgress.residenceBuilt, true);
+
+  useGameStore.getState().updateTaxRates({ iptuRate: 2.2 });
+  assert.equal(useGameStore.getState().tutorialProgress.adminDecisionMade, true);
+});
+

@@ -2,15 +2,18 @@ import React from 'react';
 import {
   Activity,
   Award,
+  HeartHandshake,
   Landmark,
   Layers,
   MapPin,
   MousePointer,
   Scale,
+  Target,
   TrendingUp,
 } from 'lucide-react';
 import { DEVELOPMENT_LEVELS, ThematicMapMode } from '../types/game';
 import { LeftTabId, useGameStore } from '../store/useGameStore';
+import { SocialObservatoryDrawer } from './SocialObservatoryDrawer';
 
 const THEMATIC_LAYERS: { id: ThematicMapMode; label: string; hint: string }[] = [
   { id: 'normal', label: 'Mapa Normal', hint: 'Visualização realista padrão da cidade' },
@@ -36,6 +39,7 @@ export const LeftDock: React.FC = () => {
   const tiles = useGameStore((s) => s.tiles);
   const thematicMode = useGameStore((s) => s.thematicMode);
   const achievements = useGameStore((s) => s.achievements);
+  const mayorObjectives = useGameStore((s) => s.mayorObjectives);
 
   const setActiveLeftTab = useGameStore((s) => s.setActiveLeftTab);
   const setActiveTool = useGameStore((s) => s.setActiveTool);
@@ -55,6 +59,8 @@ export const LeftDock: React.FC = () => {
     { id: 'politics', label: 'Política', icon: <Scale className="w-4 h-4" /> },
     { id: 'planning', label: 'Planej.', icon: <Layers className="w-4 h-4" /> },
     { id: 'indicators', label: 'Índices', icon: <Activity className="w-4 h-4" /> },
+    { id: 'social', label: 'Social', icon: <HeartHandshake className="w-4 h-4" /> },
+    { id: 'objectives', label: 'Metas', icon: <Target className="w-4 h-4" /> },
   ];
 
   const publicLots = tiles.filter((t) => t.ownerType === 'public').length;
@@ -69,7 +75,7 @@ export const LeftDock: React.FC = () => {
         <button
           onClick={() => setActiveTool('select', null)}
           title="Selecionar terreno ou cidadão (Esc)"
-          className={`flex flex-col items-center justify-center w-14 py-2 rounded text-[11px] font-medium transition-colors ${
+          className={`flex flex-col items-center justify-center w-14 py-1.5 rounded text-[11px] font-medium transition-colors ${
             activeTool === 'select'
               ? 'bg-[#496B57] text-[#F2F0E8] font-semibold'
               : 'text-[#283B49] hover:bg-[#E6E2D6]'
@@ -85,7 +91,7 @@ export const LeftDock: React.FC = () => {
           <button
             key={tab.id}
             onClick={() => setActiveLeftTab(tab.id)}
-            className={`flex flex-col items-center justify-center w-14 py-2 rounded text-[11px] font-medium transition-colors ${
+            className={`flex flex-col items-center justify-center w-14 py-1.5 rounded text-[11px] font-medium transition-colors ${
               activeLeftTab === tab.id
                 ? 'bg-[#283B49] text-[#F2F0E8] font-semibold'
                 : 'text-[#283B49] hover:bg-[#E6E2D6]'
@@ -110,6 +116,10 @@ export const LeftDock: React.FC = () => {
                 ? 'Política & Câmara'
                 : activeLeftTab === 'planning'
                 ? 'Planejamento & Mapas'
+                : activeLeftTab === 'social'
+                ? 'Observatório Social'
+                : activeLeftTab === 'objectives'
+                ? 'Metas da Gestão'
                 : 'Indicadores Sociais'}
             </h2>
             <button
@@ -572,6 +582,81 @@ export const LeftDock: React.FC = () => {
                 </div>
               </div>
             )}
+            {/* 6. METAS DA GESTÃO */}
+            {activeLeftTab === 'objectives' && (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between text-[11px] text-[#536877]">
+                  <span>Metas estratégicas baseadas nos desafios reais do município</span>
+                  <span className="font-mono-num font-semibold text-[#496B57] shrink-0 ml-2">
+                    {mayorObjectives.filter((o) => o.completed).length}/{mayorObjectives.length}
+                  </span>
+                </div>
+
+                {mayorObjectives.map((obj) => (
+                  <div
+                    key={obj.id}
+                    className={`p-2.5 rounded border space-y-1.5 ${
+                      obj.completed
+                        ? 'bg-[#496B57]/12 border-[#496B57]/60'
+                        : 'bg-[#E6E2D6] border-[#CBC5B5]'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <span
+                        className={`font-semibold leading-snug ${
+                          obj.completed ? 'text-[#496B57]' : 'text-[#283B49]'
+                        }`}
+                      >
+                        {obj.title}
+                      </span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-mono-num font-semibold shrink-0 ${
+                          obj.completed
+                            ? 'bg-[#496B57] text-[#F2F0E8]'
+                            : 'bg-[#F2F0E8] border border-[#CBC5B5] text-[#283B49]'
+                        }`}
+                      >
+                        {obj.completed ? 'Concluída' : `${obj.progress}%`}
+                      </span>
+                    </div>
+
+                    <p className="text-[11px] text-[#536877] leading-snug">{obj.motivation}</p>
+
+                    <div className="space-y-0.5">
+                      <div className="flex justify-between text-[10px] font-mono-num text-[#536877]">
+                        <span>
+                          Atual: <strong className="text-[#283B49]">{obj.currentValue}</strong>
+                        </span>
+                        <span>
+                          Meta: <strong className="text-[#283B49]">{obj.targetValue}</strong>
+                        </span>
+                      </div>
+                      <div className="h-1.5 bg-[#D4CFC2] rounded overflow-hidden">
+                        <div
+                          className={`h-full transition-all ${
+                            obj.completed ? 'bg-[#496B57]' : 'bg-[#3B6D8C]'
+                          }`}
+                          style={{ width: `${Math.min(100, Math.max(0, obj.progress))}%` }}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="pt-1 border-t border-[#D4CFC2] text-[10px] space-y-0.5">
+                      <div className="flex justify-between text-[#536877]">
+                        <span>Investimento estimado:</span>
+                        <span className="font-mono-num font-semibold text-[#A77642]">
+                          R$ {obj.estimatedCost.toLocaleString('pt-BR')}
+                        </span>
+                      </div>
+                      <p className="text-[#536877] leading-snug">{obj.consequences}</p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* 7. OBSERVATÓRIO SOCIAL */}
+            {activeLeftTab === 'social' && <SocialObservatoryDrawer />}
           </div>
         </div>
       )}

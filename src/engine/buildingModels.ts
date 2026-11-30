@@ -1,10 +1,11 @@
 import * as THREE from 'three';
-import { BuildingLifecycleStage, BuildingTypeId } from '../types/game';
+import { BuildingConservationState, BuildingLifecycleStage, BuildingTypeId } from '../types/game';
 import { ProceduralTextureSet } from './proceduralTextures';
 
 export interface BuildingVisualContext {
   seed?: number;
   condition?: number; // 0..100
+  conservationState?: BuildingConservationState;
   pollution?: number; // 0..100
   powered?: boolean;
   watered?: boolean;
@@ -339,6 +340,22 @@ function createBeveledBoxGeo(): THREE.BufferGeometry {
   return geo;
 }
 
+function createOrganicFoliageGeo(): THREE.BufferGeometry {
+  const geo = new THREE.IcosahedronGeometry(0.5, 2);
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const theta = Math.atan2(z, x);
+    const wave = 1 + 0.16 * Math.sin(theta * 3 + 0.9) + 0.12 * Math.cos(y * 6);
+    const flatBase = y < -0.1 ? 0.74 : 1.0;
+    pos.setXYZ(i, x * wave, y * flatBase, z * wave * 0.94);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
 // Shared primitive geometries (cached for high performance and zero leaks)
 const _box1 = new THREE.BoxGeometry(1, 1, 1);
 const _bevelBox1 = createBeveledBoxGeo();
@@ -347,7 +364,7 @@ const _cone4 = new THREE.ConeGeometry(1, 1, 4);
 const _coneRound = new THREE.ConeGeometry(1, 1, 10);
 const _gable1 = createGableRoofGeo();
 const _plane1 = new THREE.PlaneGeometry(1, 1);
-const _sphere1 = new THREE.SphereGeometry(0.5, 10, 8);
+const _foliage1 = createOrganicFoliageGeo();
 
 function addPart(
   group: THREE.Group,
@@ -455,40 +472,43 @@ function addBrazilianTree(
   limbB.castShadow = true;
   tree.add(limbB);
 
-  // 4 overlapping irregular foliage canopy clusters
-  addPart(tree, _sphere1, mats.parkGrassMat, 0, 0.4 * scale, 0, 0.32 * scale, 0.24 * scale, 0.31 * scale);
+  // 4 overlapping organic foliage canopy clusters
+  addPart(tree, _foliage1, mats.parkGrassMat, 0, 0.4 * scale, 0, 0.33 * scale, 0.23 * scale, 0.31 * scale, 0.3);
   addPart(
     tree,
-    _sphere1,
+    _foliage1,
     mats.emeraldAccentMat,
     0.095 * scale,
     0.37 * scale,
     0.05 * scale,
-    0.23 * scale,
-    0.19 * scale,
+    0.24 * scale,
+    0.18 * scale,
     0.22 * scale,
+    1.1,
   );
   addPart(
     tree,
-    _sphere1,
+    _foliage1,
     mats.parkGrassMat,
     -0.085 * scale,
     0.38 * scale,
     -0.06 * scale,
+    0.23 * scale,
+    0.17 * scale,
     0.22 * scale,
-    0.18 * scale,
-    0.22 * scale,
+    2.2,
   );
   addPart(
     tree,
-    _sphere1,
+    _foliage1,
     mats.emeraldAccentMat,
     0.01 * scale,
     0.47 * scale,
     -0.02 * scale,
     0.21 * scale,
-    0.17 * scale,
+    0.16 * scale,
     0.2 * scale,
+    0.8,
   );
 
   group.add(tree);
@@ -531,8 +551,8 @@ function addHedgeAndFlowerbed(
 ) {
   addPart(group, _bevelBox1, mats.parkGrassMat, x, y + 0.06, z, w, 0.11, d);
   if (withFlowers) {
-    addPart(group, _sphere1, mats.amberAccentMat, x - w * 0.22, y + 0.12, z, 0.06, 0.05, 0.06);
-    addPart(group, _sphere1, mats.redAccentMat, x + w * 0.2, y + 0.12, z, 0.06, 0.05, 0.06);
+    addPart(group, _foliage1, mats.amberAccentMat, x - w * 0.22, y + 0.12, z, 0.06, 0.05, 0.06);
+    addPart(group, _foliage1, mats.redAccentMat, x + w * 0.2, y + 0.12, z, 0.06, 0.05, 0.06);
   }
 }
 
@@ -606,16 +626,21 @@ export function buildProceduralBuildingMesh(
   const g = new THREE.Group();
   const seed = Math.abs(Math.round(ctx?.seed ?? 17));
   const cond = ctx?.condition ?? 90;
+  const conservationState = ctx?.conservationState;
   const pollution = ctx?.pollution ?? 5;
   const operational = (ctx?.powered ?? true) && (ctx?.watered ?? true);
-  const degraded = cond < 48 || pollution > 36;
+  const isPrecarious = cond < 35 || conservationState === 'precario' || conservationState === 'abandonado';
+  const isAbandoned = cond < 15 || conservationState === 'abandonado' || ctx?.constructionStage === 'abandoned';
+  const degraded = cond < 48 || pollution > 36 || conservationState === 'desgastado' || isPrecarious;
   const lvlBonus = (level - 1) * 0.34;
 
-  const wallMat = degraded
-    ? mats.weatheredConcreteMat
-    : mats.stuccoWarmMats[seed % mats.stuccoWarmMats.length];
+  const wallMat = isAbandoned
+    ? mats.darkConcreteMat
+    : degraded
+      ? mats.weatheredConcreteMat
+      : mats.stuccoWarmMats[seed % mats.stuccoWarmMats.length];
   const roofMat = seed % 3 === 0 ? mats.slateRoofMat : mats.terracottaRoofMat;
-  const winMat = operational ? mats.facadeWindowMat : mats.facadeUnlitMat;
+  const winMat = operational && !isAbandoned ? mats.facadeWindowMat : mats.facadeUnlitMat;
   const lawnMat = degraded ? mats.weatheredConcreteMat : mats.parkGrassMat;
 
   addContactShadow(g, mats.shadowPlaneMat, 1.9);
@@ -680,132 +705,113 @@ export function buildProceduralBuildingMesh(
     }
 
     case 'casa_popular': {
-      // Pilot Neighborhood Home: masonry base plinth, framed door + stoop, flowerbox, veranda eaves & multi-cluster tree
+      // Warm Brazilian Contemporary Popular Home: clay gable roof, timber veranda, centered door (x=0), shuttered windows & garden
       const h = 0.54 + lvlBonus * 0.42;
       const variant = seed % 4;
-      const xShift = variant === 0 ? -0.08 : variant === 1 ? 0.08 : 0;
       addPart(g, _bevelBox1, lawnMat, 0, 0.03, 0, 1.72, 0.06, 1.72);
-      addPart(g, _box1, mats.concreteMat, xShift * 0.5, 0.055, 0.38, 0.46, 0.045, 0.94); // Front walkway to open gate
+      addPart(g, _box1, mats.concreteMat, 0, 0.055, 0.4, 0.44, 0.045, 0.92); // Walk aligned with open front gate (x=0)
       addPerimeterWallAndGate(g, mats, wallMat, 1.62, 1.62, 0.18);
 
       // Masonry plinth & main beveled house volume
-      addPart(g, _box1, mats.brickMat, xShift, 0.09, -0.08, 1.1, 0.08, 0.96);
-      addPart(g, _bevelBox1, wallMat, xShift, 0.08 + h / 2, -0.08, 1.08, h, 0.94);
+      addPart(g, _box1, mats.brickMat, 0, 0.09, -0.08, 1.1, 0.08, 0.96);
+      addPart(g, _bevelBox1, wallMat, 0, 0.08 + h / 2, -0.08, 1.08, h, 0.94);
 
-      if (variant === 2 || variant === 0) {
-        // Front shaded veranda porch with timber posts
-        addPart(g, _bevelBox1, mats.concreteMat, xShift, 0.085, 0.45, 0.92, 0.055, 0.24);
-        addPart(g, _cyl1, mats.woodMat, xShift - 0.38, 0.27, 0.52, 0.028, 0.34, 0.028);
-        addPart(g, _cyl1, mats.woodMat, xShift + 0.38, 0.27, 0.52, 0.028, 0.34, 0.028);
-        addPart(g, _box1, roofMat, xShift, 0.45, 0.46, 0.98, 0.045, 0.28);
-      }
+      // Front shaded veranda porch with timber posts
+      addPart(g, _bevelBox1, mats.concreteMat, 0, 0.085, 0.45, 0.94, 0.055, 0.24);
+      addPart(g, _cyl1, mats.woodMat, -0.37, 0.27, 0.52, 0.028, 0.34, 0.028);
+      addPart(g, _cyl1, mats.woodMat, 0.37, 0.27, 0.52, 0.028, 0.34, 0.028);
+      addPart(g, _box1, mats.terracottaRoofMat, 0, 0.45, 0.46, 0.98, 0.045, 0.28);
 
-      // Eaves cornice trim + pitched roof
-      addPart(g, _box1, mats.concreteMat, xShift, 0.075 + h, -0.08, 1.18, 0.04, 1.02);
-      if (variant % 2 === 0) {
-        addPart(g, _gable1, roofMat, xShift, 0.08 + h, -0.08, 1.24, 0.4, 1.08);
-      } else {
-        addPart(g, _cone4, roofMat, xShift, 0.08 + h + 0.2, -0.08, 0.94, 0.42, 0.88, Math.PI / 4);
-      }
+      // Eaves cornice trim + clay pitched roof
+      addPart(g, _box1, mats.concreteMat, 0, 0.075 + h, -0.08, 1.18, 0.04, 1.02);
+      addPart(g, _gable1, mats.terracottaRoofMat, 0, 0.08 + h, -0.08, 1.24, 0.4, 1.08);
 
-      // Framed doorway (~2.1m real height) & front stoop step
-      addPart(g, _box1, mats.concreteMat, xShift - 0.18, 0.09, 0.44, 0.26, 0.05, 0.14);
-      addPart(g, _box1, mats.concreteMat, xShift - 0.18, 0.26, 0.385, 0.24, 0.37, 0.03);
-      addPart(g, _box1, mats.woodMat, xShift - 0.18, 0.255, 0.395, 0.19, 0.34, 0.035);
+      // Centered doorway (x=0) matching doorCorridor & front gate
+      addPart(g, _box1, mats.concreteMat, 0, 0.09, 0.44, 0.28, 0.05, 0.14);
+      addPart(g, _box1, mats.concreteMat, 0, 0.26, 0.385, 0.24, 0.37, 0.03);
+      addPart(g, _box1, mats.woodMat, 0, 0.255, 0.395, 0.19, 0.34, 0.035);
 
-      // Window with shutters & flowerbox planter
-      addWindowWithTrim(
-        g,
-        mats,
-        operational ? mats.nightGlowMat : mats.darkConcreteMat,
-        xShift + 0.2,
-        0.31,
-        0.39,
-        0.24,
-        0.19,
-        variant === 3 ? mats.blueAccentMat : mats.woodMat,
-      );
-      addPart(g, _box1, mats.brickMat, xShift + 0.2, 0.17, 0.425, 0.26, 0.05, 0.07);
-      addPart(g, _sphere1, mats.amberAccentMat, xShift + 0.15, 0.205, 0.425, 0.05, 0.04, 0.05);
-      addPart(g, _sphere1, mats.redAccentMat, xShift + 0.25, 0.205, 0.425, 0.05, 0.04, 0.05);
+      // Symmetric shuttered windows & flowerboxes
+      const winColor = operational ? mats.nightGlowMat : mats.darkConcreteMat;
+      const shutter = variant === 3 ? mats.blueAccentMat : mats.woodMat;
+      addWindowWithTrim(g, mats, winColor, -0.32, 0.31, 0.39, 0.21, 0.18, shutter);
+      addWindowWithTrim(g, mats, winColor, 0.32, 0.31, 0.39, 0.21, 0.18, shutter);
+      addPart(g, _box1, mats.brickMat, -0.32, 0.17, 0.425, 0.24, 0.05, 0.07);
+      addPart(g, _box1, mats.brickMat, 0.32, 0.17, 0.425, 0.24, 0.05, 0.07);
+      addPart(g, _foliage1, mats.amberAccentMat, -0.32, 0.205, 0.425, 0.06, 0.04, 0.05);
+      addPart(g, _foliage1, mats.redAccentMat, 0.32, 0.205, 0.425, 0.06, 0.04, 0.05);
 
-      if (seed % 2 === 1) {
-        addPart(g, _box1, mats.concreteMat, xShift + 0.54, 0.34, -0.1, 0.08, 0.11, 0.14); // AC unit
-      }
-      addPart(g, _cyl1, mats.blueAccentMat, xShift + 0.32, 0.08 + h + 0.14, -0.32, 0.12, 0.2, 0.12);
-      addHedgeAndFlowerbed(g, mats, -0.52, 0.05, 0.58, 0.34, 0.12, true);
+      addPart(g, _cyl1, mats.blueAccentMat, 0.32, 0.08 + h + 0.14, -0.32, 0.12, 0.2, 0.12);
+      addHedgeAndFlowerbed(g, mats, -0.54, 0.05, 0.58, 0.34, 0.12, true);
       if (seed % 3 !== 2) {
-        addBrazilianTree(g, mats, -0.56, 0.05, -0.46, 0.78);
+        addBrazilianTree(g, mats, 0.64, 0.05, -0.62, 0.78);
       }
       break;
     }
 
     case 'casa_media': {
-      // Pilot Neighborhood Residence: two-tone warm facade, cornice trim, garage wing, upper glass balcony & pergola
+      // Warm Brazilian Contemporary Residence: clay gable roof, centered door (x=0), carport + timber pergola, upper balcony & garden
       const h = 0.8 + lvlBonus * 0.52;
-      const variant = seed % 3;
       addPart(g, _bevelBox1, lawnMat, 0, 0.03, 0, 1.78, 0.06, 1.78);
-      addPart(g, _box1, mats.concreteMat, 0.45, 0.055, 0.24, 0.56, 0.05, 1.22); // Driveway
-      addPart(g, _box1, mats.concreteMat, -0.08, 0.055, 0.56, 0.42, 0.045, 0.58); // Walk to front gate
+      addPart(g, _box1, mats.concreteMat, 0.46, 0.055, 0.24, 0.52, 0.05, 1.2); // Driveway
+      addPart(g, _box1, mats.concreteMat, 0, 0.055, 0.56, 0.4, 0.045, 0.58); // Walk to center gate
       addPerimeterWallAndGate(g, mats, mats.concreteMat, 1.74, 1.74, 0.2);
 
       // Lower masonry plinth + main upper facade
-      addPart(g, _box1, mats.brickMat, -0.18, 0.12, -0.06, 1.1, 0.12, 1.1);
-      addPart(g, _bevelBox1, wallMat, -0.18, 0.08 + h / 2, -0.06, 1.08, h, 1.08);
-      addPart(g, _box1, mats.concreteMat, -0.18, 0.08 + h, -0.06, 1.16, 0.045, 1.16);
+      addPart(g, _box1, mats.brickMat, -0.14, 0.12, -0.04, 1.1, 0.12, 1.08);
+      addPart(g, _bevelBox1, wallMat, -0.14, 0.08 + h / 2, -0.04, 1.08, h, 1.06);
+      addPart(g, _box1, mats.concreteMat, -0.14, 0.08 + h, -0.04, 1.16, 0.045, 1.14);
 
-      // Framed wooden entry door on ground floor
-      addPart(g, _box1, mats.concreteMat, -0.18, 0.26, 0.485, 0.24, 0.38, 0.03);
-      addPart(g, _box1, mats.woodMat, -0.18, 0.255, 0.495, 0.19, 0.35, 0.035);
+      // Centered wooden entry door on ground floor (x=0)
+      addPart(g, _box1, mats.concreteMat, 0, 0.26, 0.495, 0.24, 0.38, 0.03);
+      addPart(g, _box1, mats.woodMat, 0, 0.255, 0.505, 0.2, 0.35, 0.035);
 
-      // Garage wing with ribbed metallic door
-      addPart(g, _bevelBox1, mats.brickMat, 0.48, 0.27, 0.06, 0.48, 0.44, 0.86);
-      addPart(g, _box1, mats.metalSteelMat, 0.48, 0.24, 0.5, 0.38, 0.34, 0.04);
-      addPart(g, _box1, mats.concreteMat, 0.48, 0.495, 0.06, 0.52, 0.04, 0.9);
+      // Garage wing + timber pergola terrace
+      addPart(g, _bevelBox1, mats.brickMat, 0.46, 0.27, 0.06, 0.46, 0.44, 0.86);
+      addPart(g, _box1, mats.metalSteelMat, 0.46, 0.24, 0.5, 0.36, 0.34, 0.04);
+      addPart(g, _box1, mats.concreteMat, 0.46, 0.495, 0.06, 0.5, 0.04, 0.9);
+      addPart(g, _box1, mats.woodMat, 0.46, 0.53, 0.06, 0.48, 0.04, 0.88);
 
       // Upper balcony with glass railing & shuttered window
-      addPart(g, _bevelBox1, mats.concreteMat, -0.18, 0.08 + h * 0.54, 0.54, 0.82, 0.06, 0.24);
-      addPart(g, _box1, mats.glassMat, -0.18, 0.08 + h * 0.64, 0.65, 0.78, 0.14, 0.025);
-      addWindowWithTrim(g, mats, winMat, -0.18, 0.08 + h * 0.72, 0.48, 0.74, h * 0.32, mats.woodMat);
+      addPart(g, _bevelBox1, mats.concreteMat, -0.14, 0.08 + h * 0.54, 0.54, 0.82, 0.06, 0.24);
+      addPart(g, _box1, mats.glassMat, -0.14, 0.08 + h * 0.64, 0.65, 0.78, 0.14, 0.025);
+      addWindowWithTrim(g, mats, winMat, -0.14, 0.08 + h * 0.72, 0.48, 0.72, h * 0.32, mats.woodMat);
 
-      if (variant === 0) {
-        addPart(g, _gable1, roofMat, -0.18, 0.08 + h, -0.06, 1.22, 0.42, 1.2);
-      } else if (variant === 1) {
-        addPart(g, _bevelBox1, mats.slateRoofMat, -0.18, 0.08 + h + 0.06, -0.06, 1.2, 0.12, 1.2);
-      } else {
-        addPart(g, _gable1, mats.terracottaRoofMat, -0.18, 0.08 + h, -0.06, 1.22, 0.34, 1.2);
-        addPart(g, _box1, mats.woodMat, 0.48, 0.53, 0.06, 0.5, 0.04, 0.9); // Pergola terrace
-      }
-      addHedgeAndFlowerbed(g, mats, -0.58, 0.05, 0.56, 0.4, 0.14, true);
-      addBrazilianTree(g, mats, -0.64, 0.05, -0.54, 0.88);
+      addPart(g, _gable1, mats.terracottaRoofMat, -0.14, 0.08 + h, -0.04, 1.2, 0.4, 1.18);
+      addHedgeAndFlowerbed(g, mats, -0.58, 0.05, 0.58, 0.4, 0.14, true);
+      addBrazilianTree(g, mats, -0.7, 0.05, -0.66, 0.85);
       break;
     }
 
     case 'condominio': {
-      // Pilot Neighborhood Condominium: portal entrance + guardhouse, twin balcony towers, pool deck with loungers & trees
+      // Warm Brazilian Contemporary Condominium: open portico canopy (x=0 clear ground), twin balcony towers with terracotta roofs, timber brises & pool deck
       const h = 1.08 + lvlBonus * 0.82;
       addPart(g, _box1, mats.concreteMat, 0, 0.04, 0, 1.84, 0.08, 1.84);
       addPerimeterWallAndGate(g, mats, mats.concreteMat, 1.8, 1.8, 0.24);
 
-      // Guardhouse (guarita) with glass booth & canopy
-      addPart(g, _box1, mats.concreteMat, 0, 0.22, 0.72, 0.38, 0.28, 0.24);
-      addPart(g, _box1, mats.glassMat, 0, 0.26, 0.84, 0.28, 0.14, 0.025);
-      addPart(g, _box1, mats.slateRoofMat, 0, 0.38, 0.74, 0.46, 0.05, 0.32);
+      // Elevated portico entrance canopy & flanking columns (ground walkway x=0 remains open)
+      addPart(g, _cyl1, mats.woodMat, -0.2, 0.23, 0.64, 0.028, 0.36, 0.028);
+      addPart(g, _cyl1, mats.woodMat, 0.2, 0.23, 0.64, 0.028, 0.36, 0.028);
+      addPart(g, _box1, mats.slateRoofMat, 0, 0.42, 0.64, 0.48, 0.05, 0.18);
 
-      for (const sx of [-0.46, 0.46]) {
-        addPart(g, _box1, winMat, sx, 0.08 + h / 2, -0.12, 0.58, h, 1.18);
+      for (const sx of [-0.44, 0.44]) {
+        addPart(g, _box1, winMat, sx, 0.08 + h / 2, -0.12, 0.58, h, 1.14);
         addPart(g, _box1, wallMat, sx, 0.08 + h / 2, -0.12, 0.62, h * 0.96, 0.22);
-        addPart(g, _box1, mats.concreteMat, sx, 0.08 + h * 0.48, 0.5, 0.44, 0.05, 0.12);
-        addPart(g, _box1, mats.glassMat, sx, 0.08 + h * 0.55, 0.55, 0.42, 0.09, 0.02);
-        addPart(g, _box1, roofMat, sx, 0.08 + h + 0.07, -0.12, 0.64, 0.14, 1.26);
-        addPart(g, _cyl1, mats.blueAccentMat, sx + 0.1, 0.08 + h + 0.2, -0.35, 0.12, 0.16, 0.12);
+        addPart(g, _box1, mats.concreteMat, sx, 0.08 + h * 0.48, 0.48, 0.44, 0.05, 0.12);
+        addPart(g, _box1, mats.glassMat, sx, 0.08 + h * 0.55, 0.53, 0.42, 0.09, 0.02);
+        addPart(g, _gable1, mats.terracottaRoofMat, sx, 0.08 + h, -0.12, 0.66, 0.22, 1.2);
+        addPart(g, _cyl1, mats.blueAccentMat, sx + 0.1, 0.08 + h + 0.16, -0.35, 0.12, 0.16, 0.12);
       }
 
-      // Central pool deck with water + loungers & parasol
-      addPart(g, _box1, mats.waterPoolMat, 0, 0.09, 0.06, 0.26, 0.03, 0.54);
-      addPart(g, _box1, mats.woodMat, -0.07, 0.095, -0.32, 0.1, 0.03, 0.16);
-      addPart(g, _box1, mats.woodMat, 0.08, 0.095, -0.32, 0.1, 0.03, 0.16);
-      addBrazilianTree(g, mats, 0, 0.07, -0.62, 0.88);
+      // Recessed central atrium entrance + timber brise-soleil
+      addPart(g, _box1, wallMat, 0, 0.08 + h * 0.42, -0.22, 0.34, h * 0.84, 0.84);
+      addPart(g, _box1, mats.woodMat, 0, 0.24, 0.21, 0.24, 0.34, 0.035);
+      addPart(g, _box1, mats.woodMat, -0.68, 0.08 + h * 0.52, 0.44, 0.03, h * 0.72, 0.04);
+      addPart(g, _box1, mats.woodMat, 0.68, 0.08 + h * 0.52, 0.44, 0.03, h * 0.72, 0.04);
+
+      addHedgeAndFlowerbed(g, mats, -0.52, 0.06, 0.58, 0.28, 0.14, true);
+      addHedgeAndFlowerbed(g, mats, 0.52, 0.06, 0.58, 0.28, 0.14, true);
+      addBrazilianTree(g, mats, 0, 0.07, -0.64, 0.88);
       break;
     }
 
@@ -841,15 +847,18 @@ export function buildProceduralBuildingMesh(
       addPart(g, _box1, mats.stuccoWarmMats[0], -0.32, 0.395, 0.56, 0.22, 0.085, 0.265);
       addPart(g, _box1, mats.stuccoWarmMats[0], 0.32, 0.395, 0.56, 0.22, 0.085, 0.265);
       addPart(g, _box1, operational ? mats.nightGlowMat : mats.glassMat, -0.14, 0.24, 0.47, 0.68, 0.26, 0.04);
-      addPart(g, _box1, mats.woodMat, 0.38, 0.24, 0.47, 0.2, 0.34, 0.04); // Framed bakery entrance door
+      addPart(g, _box1, mats.woodMat, 0.32, 0.24, 0.47, 0.2, 0.34, 0.04); // Framed bakery entrance door
       addPart(g, _box1, mats.redAccentMat, 0, 0.53, 0.51, 0.9, 0.12, 0.05); // Signboard
       addPart(g, _gable1, mats.terracottaRoofMat, 0, 0.08 + h, -0.08, 1.42, 0.32, 1.18);
       addPart(g, _cyl1, mats.brickMat, -0.4, 0.08 + h + 0.24, -0.32, 0.11, 0.38, 0.11);
 
-      // Sidewalk café bistro table & umbrella on front terrace
+      // Sidewalk café bistro table, chairs, planter & umbrella on front terrace
       addPart(g, _cyl1, mats.woodMat, -0.44, 0.14, 0.68, 0.13, 0.025, 0.13);
       addPart(g, _cyl1, mats.metalSteelMat, -0.44, 0.22, 0.68, 0.022, 0.28, 0.022);
       addPart(g, _coneRound, mats.redAccentMat, -0.44, 0.38, 0.68, 0.22, 0.11, 0.22);
+      addPart(g, _box1, mats.woodMat, -0.57, 0.08, 0.68, 0.06, 0.06, 0.06);
+      addPart(g, _box1, mats.woodMat, -0.31, 0.08, 0.68, 0.06, 0.06, 0.06);
+      addHedgeAndFlowerbed(g, mats, 0.64, 0.05, 0.64, 0.2, 0.12, true);
       break;
     }
 
@@ -858,8 +867,11 @@ export function buildProceduralBuildingMesh(
       addPart(g, _box1, mats.darkConcreteMat, 0, 0.04, 0, 1.82, 0.08, 1.82); // Parking apron
       addPart(g, _box1, wallMat, 0, 0.08 + h / 2, -0.08, 1.54, h, 1.28);
       addPart(g, _box1, mats.blueAccentMat, 0, 0.08 + h + 0.09, -0.08, 1.6, 0.16, 1.36);
+      addPart(g, _box1, mats.emeraldAccentMat, 0, 0.48, 0.62, 1.48, 0.05, 0.24);
       addPart(g, _box1, mats.glassMat, 0, 0.36, 0.58, 1.14, 0.46, 0.08);
       addPart(g, _box1, mats.amberAccentMat, 0, 0.72, 0.6, 0.92, 0.14, 0.06);
+      addPart(g, _box1, mats.woodMat, -0.6, 0.1, 0.66, 0.18, 0.09, 0.12);
+      addPart(g, _box1, mats.amberAccentMat, 0.6, 0.1, 0.66, 0.18, 0.09, 0.12);
       addPart(g, _box1, mats.metalSteelMat, -0.58, 0.26, -0.68, 0.34, 0.34, 0.2); // Loading dock
       break;
     }
@@ -870,9 +882,12 @@ export function buildProceduralBuildingMesh(
       addPart(g, _box1, mats.brickMat, 0, 0.08 + h / 2, -0.22, 1.4, h, 0.96);
       addPart(g, _gable1, mats.terracottaRoofMat, 0, 0.08 + h, -0.22, 1.48, 0.32, 1.06);
       addPart(g, _box1, operational ? mats.nightGlowMat : mats.glassMat, 0, 0.36, 0.27, 1.12, 0.38, 0.05);
-      for (const ux of [-0.46, 0, 0.46]) {
+      // Centered entrance door & flanking terrace tables (keeps central corridor x=0 clear)
+      addPart(g, _box1, mats.woodMat, 0, 0.23, 0.28, 0.22, 0.32, 0.04);
+      for (const ux of [-0.52, 0.52]) {
+        addPart(g, _cyl1, mats.woodMat, ux, 0.14, 0.58, 0.14, 0.025, 0.14);
         addPart(g, _cyl1, mats.metalSteelMat, ux, 0.28, 0.58, 0.025, 0.42, 0.025);
-        addPart(g, _coneRound, ux === 0 ? mats.amberAccentMat : mats.redAccentMat, ux, 0.5, 0.58, 0.24, 0.13, 0.24);
+        addPart(g, _coneRound, ux < 0 ? mats.amberAccentMat : mats.redAccentMat, ux, 0.5, 0.58, 0.24, 0.13, 0.24);
       }
       break;
     }
@@ -968,8 +983,10 @@ export function buildProceduralBuildingMesh(
       addPart(g, _box1, winMat, 0, 0.08 + h / 2, -0.46, 0.74, h, 0.48);
       addPart(g, _gable1, mats.terracottaRoofMat, -0.5, 0.08 + h, 0, 0.58, 0.24, 1.46);
       addPart(g, _gable1, mats.terracottaRoofMat, 0.5, 0.08 + h, 0, 0.58, 0.24, 1.46);
-      // School quadra poliesportiva
+      // School quadra poliesportiva & entrance garden
       addPart(g, _box1, mats.blueAccentMat, 0, 0.09, 0.26, 0.48, 0.03, 0.68);
+      addHedgeAndFlowerbed(g, mats, -0.54, 0.05, 0.78, 0.32, 0.12, true);
+      addHedgeAndFlowerbed(g, mats, 0.54, 0.05, 0.78, 0.32, 0.12, true);
       break;
     }
 
@@ -1053,7 +1070,7 @@ export function buildProceduralBuildingMesh(
       addPart(g, _cyl1, mats.waterPoolMat, 0.3, 0.11, 0.28, 0.5, 0.03, 0.44);
       addPart(g, _cyl1, mats.woodMat, -0.35, 0.24, -0.25, 0.28, 0.3, 0.28);
       addPart(g, _coneRound, mats.terracottaRoofMat, -0.35, 0.46, -0.25, 0.36, 0.22, 0.36);
-      addParkBench(g, mats, 0.02, 0.1, 0.54, -0.35);
+      addParkBench(g, mats, -0.16, 0.1, 0.54, -0.22);
       addParkBench(g, mats, 0.52, 0.1, -0.18, Math.PI * 0.45);
       for (const [tx, tz, sc] of [
         [-0.65, 0.48, 1.05],
@@ -1094,9 +1111,107 @@ export function buildProceduralBuildingMesh(
       break;
     }
 
+    case 'centro_assistencia': {
+      addPart(g, _box1, mats.darkConcreteMat, 0, 0.04, 0, 1.82, 0.08, 1.76);
+      addPart(g, _box1, lawnMat, 0, 0.085, 0.56, 1.66, 0.03, 0.48);
+      addPart(g, _bevelBox1, wallMat, 0, 0.42 + lvlBonus * 0.2, -0.1, 1.38, 0.68 + lvlBonus * 0.3, 0.98);
+      addPart(g, _box1, mats.terracottaRoofMat, 0, 0.82 + lvlBonus * 0.35, -0.1, 1.48, 0.14, 1.08);
+      addPart(g, _box1, mats.woodMat, 0, 0.48, 0.46, 0.62, 0.05, 0.24);
+      addPart(g, _cyl1, mats.woodMat, -0.26, 0.26, 0.54, 0.035, 0.4, 0.035);
+      addPart(g, _cyl1, mats.woodMat, 0.26, 0.26, 0.54, 0.035, 0.4, 0.035);
+      addPart(g, _box1, mats.blueAccentMat, 0, 0.72 + lvlBonus * 0.2, 0.4, 0.86, 0.11, 0.04);
+      addWindowWithTrim(g, mats, winMat, -0.44, 0.42, 0.4, 0.24, 0.24);
+      addWindowWithTrim(g, mats, winMat, 0.44, 0.42, 0.4, 0.24, 0.24);
+      addParkBench(g, mats, -0.52, 0.09, 0.62, 0);
+      addHedgeAndFlowerbed(g, mats, 0.5, 0.09, 0.64, 0.44, 0.12);
+      break;
+    }
+
+    case 'abrigo_municipal': {
+      addPart(g, _box1, mats.darkConcreteMat, 0, 0.04, 0, 1.88, 0.08, 1.84);
+      addPart(g, _box1, lawnMat, 0, 0.085, 0.36, 1.72, 0.03, 0.88);
+      // Left and right dormitory wings + central community reception
+      addPart(g, _bevelBox1, wallMat, -0.48, 0.4 + lvlBonus * 0.2, -0.14, 0.58, 0.64 + lvlBonus * 0.3, 1.12);
+      addPart(g, _bevelBox1, wallMat, 0.48, 0.4 + lvlBonus * 0.2, -0.14, 0.58, 0.64 + lvlBonus * 0.3, 1.12);
+      addPart(g, _bevelBox1, wallMat, 0, 0.36 + lvlBonus * 0.15, -0.34, 0.56, 0.56 + lvlBonus * 0.25, 0.64);
+      addPart(g, _box1, mats.terracottaRoofMat, -0.48, 0.78 + lvlBonus * 0.35, -0.14, 0.66, 0.12, 1.2);
+      addPart(g, _box1, mats.terracottaRoofMat, 0.48, 0.78 + lvlBonus * 0.35, -0.14, 0.66, 0.12, 1.2);
+      addPart(g, _box1, mats.terracottaRoofMat, 0, 0.7 + lvlBonus * 0.25, -0.34, 0.64, 0.11, 0.72);
+      addPart(g, _box1, mats.emeraldAccentMat, 0, 0.56, -0.01, 0.44, 0.1, 0.04);
+      addWindowWithTrim(g, mats, winMat, -0.48, 0.42, 0.43, 0.26, 0.22);
+      addWindowWithTrim(g, mats, winMat, 0.48, 0.42, 0.43, 0.26, 0.22);
+      addPart(g, _box1, mats.glassMat, 0, 0.28, -0.01, 0.28, 0.36, 0.05);
+      addParkBench(g, mats, -0.28, 0.09, 0.56, 0.2);
+      addParkBench(g, mats, 0.28, 0.09, 0.56, -0.2);
+      break;
+    }
+
+    case 'restaurante_popular': {
+      addPart(g, _box1, mats.darkConcreteMat, 0, 0.04, 0, 1.84, 0.08, 1.76);
+      addPart(g, _box1, mats.concreteMat, 0, 0.09, 0.56, 1.66, 0.03, 0.52);
+      addPart(g, _bevelBox1, mats.brickMat, 0, 0.42 + lvlBonus * 0.2, -0.12, 1.46, 0.68 + lvlBonus * 0.3, 0.96);
+      addPart(g, _box1, mats.slateRoofMat, 0, 0.8 + lvlBonus * 0.35, -0.12, 1.56, 0.1, 1.06);
+      addPart(g, _box1, mats.metalSteelMat, -0.38, 0.94 + lvlBonus * 0.35, -0.3, 0.34, 0.18, 0.28);
+      addPart(g, _box1, mats.amberAccentMat, 0, 0.52, 0.44, 1.24, 0.06, 0.26, 0.14);
+      addPart(g, _box1, winMat, 0, 0.32, 0.37, 1.12, 0.34, 0.05);
+      addPart(g, _box1, mats.emeraldAccentMat, 0, 0.68 + lvlBonus * 0.2, 0.37, 0.96, 0.1, 0.04);
+      addPart(g, _cyl1, mats.woodMat, -0.46, 0.16, 0.58, 0.16, 0.03, 0.16);
+      addPart(g, _cyl1, mats.woodMat, 0.46, 0.16, 0.58, 0.16, 0.03, 0.16);
+      break;
+    }
+
+    case 'centro_qualificacao': {
+      addPart(g, _box1, mats.darkConcreteMat, 0, 0.04, 0, 1.86, 0.08, 1.78);
+      addPart(g, _bevelBox1, wallMat, 0, 0.46 + lvlBonus * 0.25, -0.08, 1.48, 0.76 + lvlBonus * 0.4, 1.04);
+      // Sawtooth vocational workshop skylights
+      for (const sx of [-0.4, 0, 0.4]) {
+        addPart(g, _box1, mats.slateRoofMat, sx, 0.92 + lvlBonus * 0.4, -0.08, 0.34, 0.14, 1.08);
+        addPart(g, _box1, mats.glassMat, sx + 0.15, 0.94 + lvlBonus * 0.4, -0.08, 0.05, 0.12, 0.96);
+      }
+      addPart(g, _box1, mats.blueAccentMat, 0, 0.76 + lvlBonus * 0.35, 0.46, 1.18, 0.1, 0.05);
+      addPart(g, _box1, winMat, -0.38, 0.46, 0.45, 0.42, 0.36, 0.05);
+      addPart(g, _box1, winMat, 0.38, 0.46, 0.45, 0.42, 0.36, 0.05);
+      addPart(g, _box1, mats.glassMat, 0, 0.3, 0.46, 0.24, 0.42, 0.05);
+      addStylizedTree(g, mats, -0.68, 0.08, 0.62, 0.75);
+      addStylizedTree(g, mats, 0.68, 0.08, 0.62, 0.75);
+      break;
+    }
+
+    case 'conjunto_habitacional': {
+      const hBlock = 1.08 + lvlBonus * 0.65;
+      addPart(g, _box1, mats.darkConcreteMat, 0, 0.04, 0, 1.9, 0.08, 1.88);
+      addPart(g, _box1, lawnMat, 0, 0.085, 0, 1.78, 0.03, 1.76);
+      // Two warm Brazilian contemporary residential blocks framing a shared green courtyard
+      addPart(g, _bevelBox1, wallMat, -0.44, 0.08 + hBlock * 0.5, -0.1, 0.64, hBlock, 1.18);
+      addPart(g, _bevelBox1, wallMat, 0.44, 0.08 + hBlock * 0.5, -0.1, 0.64, hBlock, 1.18);
+      addPart(g, _box1, mats.terracottaRoofMat, -0.44, 0.12 + hBlock, -0.1, 0.7, 0.1, 1.24);
+      addPart(g, _box1, mats.terracottaRoofMat, 0.44, 0.12 + hBlock, -0.1, 0.7, 0.1, 1.24);
+      addPart(g, _box1, mats.concreteMat, 0, 0.26, -0.32, 0.34, 0.36, 0.44);
+      const floors = level + 2;
+      for (let f = 0; f < floors; f++) {
+        const fy = 0.28 + f * ((hBlock - 0.26) / floors);
+        addPart(g, _box1, winMat, -0.44, fy, 0.5, 0.42, 0.15, 0.04);
+        addPart(g, _box1, winMat, 0.44, fy, 0.5, 0.42, 0.15, 0.04);
+        addPart(g, _box1, mats.amberAccentMat, -0.44, fy - 0.08, 0.53, 0.46, 0.035, 0.06);
+        addPart(g, _box1, mats.amberAccentMat, 0.44, fy - 0.08, 0.53, 0.46, 0.035, 0.06);
+      }
+      addParkBench(g, mats, 0, 0.09, 0.36, 0);
+      addStylizedTree(g, mats, 0, 0.09, 0.68, 0.72);
+      break;
+    }
+
     default: {
       addPart(g, _box1, mats.concreteMat, 0, 0.35, 0, 1.2, 0.7, 1.2);
       break;
+    }
+  }
+
+  if (isPrecarious) {
+    // Visual deterioration cues (boarded / weathered trim using shared materials so zero GPU leaks)
+    addPart(g, _box1, mats.woodMat, -0.22, 0.28, 0.52, 0.32, 0.04, 0.04, 0.24);
+    addPart(g, _box1, mats.woodMat, 0.22, 0.34, 0.52, 0.3, 0.04, 0.04, -0.2);
+    if (isAbandoned) {
+      addPart(g, _box1, mats.darkConcreteMat, 0, 0.14, 0.64, 0.74, 0.08, 0.05);
     }
   }
 

@@ -359,10 +359,7 @@ export const GameModals: React.FC = () => {
                 <button
                   onClick={() => {
                     const saved = saveCityLocal(exportSnapshot());
-                    showToast(
-                      saved ? 'Progresso salvo neste navegador!' : 'Não foi possível salvar. Verifique o espaço do navegador ou salve na nuvem.',
-                      saved ? 'success' : 'error',
-                    );
+                    showToast(saved ? 'Progresso salvo neste navegador!' : 'Falha ao salvar neste navegador. Verifique o espaço disponível.', saved ? 'success' : 'error');
                   }}
                   className="flex items-center gap-1.5 px-3 py-2 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold"
                 >

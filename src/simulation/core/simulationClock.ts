@@ -36,6 +36,7 @@ export function applyTimePreset(config: GameTimeConfig, preset: TimePreset): Gam
 export interface ClockStepResult {
   fixedSteps: number;
   fixedDt: number;
+  physicalScale: number;
   calendarHoursDelta: number;
   physicalDt: number;
   alpha: number;
@@ -64,6 +65,7 @@ export class SimulationClock {
       return {
         fixedSteps: 0,
         fixedDt: FIXED_SIM_DT,
+        physicalScale: 0,
         calendarHoursDelta: 0,
         physicalDt: 0,
         alpha: 0,
@@ -82,12 +84,14 @@ export class SimulationClock {
     const totalSimDt = fixedSteps * FIXED_SIM_DT;
     const safeSecondsPerDay = Math.min(300, Math.max(60, config.secondsPerDay || 180));
     const calendarHoursDelta = ((totalSimDt * speed) / safeSecondsPerDay) * 24;
-    const physicalDt = totalSimDt * this.computePhysicalScale(speed);
+    const physicalScale = this.computePhysicalScale(speed);
+    const physicalDt = totalSimDt * physicalScale;
     const alpha = this.accumulator / FIXED_SIM_DT;
 
     return {
       fixedSteps,
       fixedDt: FIXED_SIM_DT,
+      physicalScale,
       calendarHoursDelta,
       physicalDt,
       alpha,

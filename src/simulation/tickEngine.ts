@@ -3,7 +3,6 @@ import {
   BUILDING_CATALOG,
   BuildingTypeId,
   CitizenAgent,
-  CitizenState,
   CityIndicators,
   DecisionLogEntry,
   DEVELOPMENT_LEVELS,
@@ -11,13 +10,28 @@ import {
   EndGameReport,
   GameEvent,
   GRID_SIZE,
+  Household,
   NewsArticle,
   PoliticsState,
+  SocialMonthlySnapshot,
   TileData,
+  Workplace,
 } from '../types/game';
-import { createCitizenAgent } from './cityGenerator';
 import { computeBuildingAccess, computeFacingRoadRotation } from './navigation/obstacleSystem';
 import { inferBuildingZone } from './urban/zoningEngine';
+import { stepBuildingConservation } from './urban/buildingLifecycle';
+import { reconcileHouseholds } from './agents/householdEngine';
+import { reconcileWorkplaces } from './agents/employmentEngine';
+import { processHouseholdMonthlyEconomy } from './society/householdEconomyEngine';
+import {
+  buildSocialMonthlySnapshot,
+  computeCitySocialIndicators,
+  computeCommercialDemandSummary,
+} from './society/socialIndicators';
+import { SOCIAL_CONFIG } from './society/socialConfig';
+import { stepSocialServicesMonthly } from './society/socialServicesEngine';
+import { stepCityMigration } from './society/migrationEngine';
+import { maybeTriggerHousingOccupationEvent } from './society/housingEngine';
 
 export function getTile(tiles: TileData[], x: number, z: number): TileData | null {
   if (x < 0 || z < 0 || x >= GRID_SIZE || z >= GRID_SIZE) return null;
@@ -89,25 +103,32 @@ export function recomputeCityGridMetrics(
 
     if (tile.building) {
       const def = BUILDING_CATALOG[tile.building.type];
+      const isAbandoned =
+        tile.building.conservationState === 'abandonado' ||
+        (tile.building.condition ?? 100) < 15 ||
+        tile.building.constructionStage === 'abandoned';
       const lvlMult = tile.building.level === 1 ? 1 : tile.building.level === 2 ? 1.55 : 2.2;
-      totalPowerCapacity += def.powerProvided * lvlMult;
-      totalPowerDemand += def.powerDemand * lvlMult;
-      totalWaterCapacity += def.waterProvided * lvlMult;
-      totalWaterDemand += def.waterDemand * lvlMult;
+      if (!isAbandoned) {
+        totalPowerCapacity += def.powerProvided * lvlMult;
+        totalPowerDemand += def.powerDemand * lvlMult;
+        totalWaterCapacity += def.waterProvided * lvlMult;
+        totalWaterDemand += def.waterDemand * lvlMult;
 
-      emitters.push({
-        x: tile.x,
-        z: tile.z,
-        radius: def.radius + (tile.building.level - 1),
-        power: def.powerProvided,
-        water: def.waterProvided,
-        safety: def.safetyBonus * economy.budgetSafety,
-        health: def.healthBonus * economy.budgetHealth,
-        education: def.educationBonus * economy.budgetEducation,
-        happiness: def.happinessBonus,
-        pollution: def.pollution * lvlMult,
-        landBoost: def.landValueBoost,
-      });
+        const condMult = (tile.building.condition ?? 100) < 35 ? 0.65 : 1;
+        emitters.push({
+          x: tile.x,
+          z: tile.z,
+          radius: def.radius + (tile.building.level - 1),
+          power: def.powerProvided,
+          water: def.waterProvided,
+          safety: def.safetyBonus * economy.budgetSafety * condMult,
+          health: def.healthBonus * economy.budgetHealth * condMult,
+          education: def.educationBonus * economy.budgetEducation * condMult,
+          happiness: def.happinessBonus * condMult,
+          pollution: def.pollution * lvlMult,
+          landBoost: def.landValueBoost,
+        });
+      }
     }
   }
 
@@ -166,14 +187,23 @@ export function recomputeCityGridMetrics(
       tile.building.powered = def.powerDemand === 0 || (tile.hasPower && powerOk);
       tile.building.watered = def.waterDemand === 0 || (tile.hasWater && waterOk);
 
-      const operational = tile.building.powered && tile.building.watered && (tile.building.connectedRoad || def.id === 'rede_energia' || def.id === 'saneamento');
+      const builtOperational =
+        (!tile.building.constructionStage || tile.building.constructionStage === 'operational') &&
+        (tile.building.condition ?? 100) >= 15 &&
+        tile.building.conservationState !== 'abandonado';
+      const operational =
+        builtOperational &&
+        tile.building.powered &&
+        tile.building.watered &&
+        (tile.building.connectedRoad || def.id === 'rede_energia' || def.id === 'saneamento');
       const lvlMult = tile.building.level === 1 ? 1 : tile.building.level === 2 ? 1.55 : 2.2;
+      const condMult = (tile.building.condition ?? 100) < 35 ? 0.7 : 1;
       if (operational) {
-        housingCapacity += Math.round(def.housingCapacity * lvlMult);
-        jobsTotal += Math.round(def.jobsProvided * lvlMult);
-      } else {
-        housingCapacity += Math.round(def.housingCapacity * 0.45);
-        jobsTotal += Math.round(def.jobsProvided * 0.45);
+        housingCapacity += Math.round(def.housingCapacity * lvlMult * condMult);
+        jobsTotal += Math.round(def.jobsProvided * lvlMult * condMult);
+      } else if (builtOperational) {
+        housingCapacity += Math.round(def.housingCapacity * 0.45 * condMult);
+        jobsTotal += Math.round(def.jobsProvided * 0.45 * condMult);
       }
       urbanTileCount++;
     }
@@ -348,32 +378,20 @@ export function updateCitizenAttributesAndThoughts(
   indicators: CityIndicators,
   economy: EconomyState,
 ): void {
-  const homes = tiles.filter((t) => t.building && BUILDING_CATALOG[t.building.type].housingCapacity > 0);
-  const workplaces = tiles.filter(
-    (t) =>
-      t.building &&
-      BUILDING_CATALOG[t.building.type].jobsProvided > 0 &&
-      t.building.powered &&
-      t.building.watered,
-  );
-
-  const laborForce = Math.max(1, Math.round(indicators.population * 0.62));
-  const targetEmployedRatio =
-    indicators.jobsTotal > 0 ? Math.min(1, indicators.employed / laborForce) : 0;
-  const maxEmployedAgents =
-    indicators.jobsTotal <= 0 || workplaces.length === 0
-      ? 0
-      : Math.min(citizens.length, indicators.jobsTotal, Math.round(citizens.length * targetEmployedRatio));
-
-  // Clear invalid/non-operational homes and jobs first
-  let employedAgentsCount = 0;
+  // Validate building links without overriding authoritative household/workplace assignments
   for (let i = 0; i < citizens.length; i++) {
     const c = citizens[i];
     if (c.homeTileKey) {
       const [hx, hz] = c.homeTileKey.split(',').map(Number);
       const hTile = getTile(tiles, hx, hz);
-      if (!hTile?.building || BUILDING_CATALOG[hTile.building.type].housingCapacity <= 0) {
+      if (
+        !hTile?.building ||
+        BUILDING_CATALOG[hTile.building.type].housingCapacity <= 0 ||
+        (hTile.building.condition ?? 100) < 15 ||
+        hTile.building.conservationState === 'abandonado'
+      ) {
         c.homeTileKey = null;
+        c.residenceBuildingId = null;
       }
     }
     if (c.employedAtId) {
@@ -382,37 +400,22 @@ export function updateCitizenAttributesAndThoughts(
         wTile?.building &&
           BUILDING_CATALOG[wTile.building.type].jobsProvided > 0 &&
           wTile.building.powered &&
-          wTile.building.watered,
+          wTile.building.watered &&
+          (wTile.building.condition ?? 100) >= 15 &&
+          wTile.building.conservationState !== 'abandonado' &&
+          (!wTile.building.constructionStage || wTile.building.constructionStage === 'operational'),
       );
-      if (!stillOperational || employedAgentsCount >= maxEmployedAgents) {
+      if (!stillOperational) {
         c.employedAtId = null;
         c.employedAtName = null;
         c.income = 0;
-      } else {
-        employedAgentsCount++;
+        c.salary = 0;
       }
     }
   }
 
   for (let i = 0; i < citizens.length; i++) {
     const c = citizens[i];
-
-    // Assign home if missing and capacity exists
-    if (!c.homeTileKey && homes.length > 0 && indicators.housingDeficit <= 20) {
-      const h = homes[(i + Math.floor(Math.random() * homes.length)) % homes.length];
-      c.homeTileKey = `${h.x},${h.z}`;
-    }
-
-    // Assign job only if real capacity allows
-    if (!c.employedAtId && workplaces.length > 0 && employedAgentsCount < maxEmployedAgents) {
-      const w = workplaces[i % workplaces.length];
-      if (w.building) {
-        c.employedAtId = w.building.id;
-        c.employedAtName = BUILDING_CATALOG[w.building.type].name;
-        c.income = c.education === 'Básico' ? 1950 : c.education === 'Médio' ? 3600 : 7500;
-        employedAgentsCount++;
-      }
-    }
 
     const homeTile = c.homeTileKey
       ? (() => {
@@ -426,27 +429,52 @@ export function updateCitizenAttributesAndThoughts(
     const localSafety = homeTile ? homeTile.safetyCoverage : indicators.safety;
     const localPollution = homeTile ? homeTile.pollution : indicators.pollution;
 
+    const isWorkingAge = c.age >= 18 && c.age < 64;
     c.needs.housing = c.homeTileKey ? Math.max(35, 92 - indicators.housingDeficit * 0.4) : 15;
-    c.needs.job = c.employedAtId ? 88 : 18;
+    c.needs.job = c.employedAtId ? 88 : isWorkingAge ? 18 : 80;
     c.needs.health = Math.round(localHealth);
     c.needs.education = Math.round(localEdu);
     c.needs.safety = Math.round(localSafety);
 
-    c.health = Math.round(
-      Math.max(20, Math.min(100, localHealth * 0.75 + 25 - localPollution * 0.35)),
+    const foodScore = c.foodSecurityScore ?? 78;
+    const vulnScore = c.vulnerabilityScore ?? 22;
+    const foodHealthAdjust = foodScore < 45 ? -(45 - foodScore) * 0.25 : 0;
+    const chronicPenalty = Math.max(0, c.chronicHealthPenalty ?? 0);
+    const zeroFoodStarvationDrag =
+      (c.foodProvisionRatio ?? 1) <= 0 && !c.hasCommunityMealAccess ? 8 : 0;
+    const targetHealth = Math.max(
+      10,
+      Math.min(
+        100,
+        localHealth * 0.72 +
+          26 -
+          localPollution * 0.35 +
+          foodHealthAdjust -
+          chronicPenalty -
+          zeroFoodStarvationDrag,
+      ),
     );
+    // Preserve cumulative health loss/recovery smoothly across ticks instead of statelessly resetting
+    c.health = Math.round(Math.max(10, Math.min(100, c.health * 0.55 + targetHealth * 0.45)));
 
     const taxPenalty = Math.max(0, (economy.iptuRate - 2.0) * 8);
+    const vulnPenalty = Math.max(0, (vulnScore - 42) * 0.24);
+    const benefitLift = (c.benefitsReceived ?? 0) > 0 ? 4 : 0;
+    const mealLift = c.hasCommunityMealAccess ? 3 : 0;
     const happyScore =
-      (c.needs.housing * 0.25 +
-        c.needs.job * 0.28 +
+      (c.needs.housing * 0.24 +
+        c.needs.job * 0.26 +
         c.needs.health * 0.16 +
-        c.needs.education * 0.13 +
-        c.needs.safety * 0.18) -
+        c.needs.education * 0.12 +
+        c.needs.safety * 0.16 +
+        foodScore * 0.06) -
       taxPenalty -
-      localPollution * 0.2;
+      localPollution * 0.2 -
+      vulnPenalty +
+      benefitLift +
+      mealLift;
 
-    c.happiness = Math.round(Math.max(10, Math.min(100, happyScore)));
+    c.happiness = Math.round(Math.max(8, Math.min(100, happyScore)));
     c.opinion = Math.round(
       Math.max(5, Math.min(100, c.happiness * 0.65 + indicators.popularity * 0.35)),
     );
@@ -457,11 +485,21 @@ export function updateCitizenAttributesAndThoughts(
       c.state = 'idle';
     }
 
-    // Rule-based local thought generation (zero external AI)
-    if (!c.employedAtId) {
-      c.thought = 'Preciso encontrar um emprego.';
+    if ((c.foodSecurityState === 'inseguranca_grave' || c.foodSecurityState === 'inseguranca_moderada') && (c.benefitsReceived ?? 0) === 0 && !c.hasCommunityMealAccess) {
+      c.thought = 'O orçamento não está dando para garantir a alimentação da família.';
+    } else if (c.hasCommunityMealAccess && foodScore < 68) {
+      c.thought = 'O Restaurante Popular tem garantido as refeições da nossa família.';
+    } else if (c.enrolledQualificationId) {
+      c.thought = 'Estou fazendo curso no Centro de Qualificação para conseguir vaga melhor.';
+    } else if (isWorkingAge && !c.employedAtId) {
+      c.thought =
+        (c.unemploymentMonths ?? 0) >= 3
+          ? 'Meses sem emprego estão pesando muito em casa.'
+          : 'Preciso encontrar um emprego.';
     } else if (!c.homeTileKey || indicators.housingDeficit > 25) {
       c.thought = 'Os aluguéis estão muito caros e falta moradia.';
+    } else if ((c.arrears ?? 0) > 200 || (c.debt ?? 0) > 1200) {
+      c.thought = 'As contas atrasadas estão apertando o orçamento familiar.';
     } else if (economy.iptuRate > 2.6) {
       c.thought = 'Os impostos municipais estão pesando no orçamento.';
     } else if (localSafety < 42) {
@@ -472,6 +510,8 @@ export function updateCitizenAttributesAndThoughts(
       c.thought = 'Faltam vagas e atendimento rápido no posto de saúde.';
     } else if (localPollution > 35) {
       c.thought = 'A poluição industrial está incomodando a vizinhança.';
+    } else if ((c.benefitsReceived ?? 0) > 0 && foodScore >= 60) {
+      c.thought = 'O auxílio municipal ajudou a segurar as contas neste mês.';
     } else if (indicators.mobility > 75 && c.happiness > 72) {
       c.thought = 'O transporte público e as ruas melhoraram bastante.';
     } else if (c.opinion >= 72) {
@@ -488,6 +528,10 @@ export interface MonthlySimulationResult {
   indicators: CityIndicators;
   politics: PoliticsState;
   citizens: CitizenAgent[];
+  households: Household[];
+  workplaces: Workplace[];
+  socialHistory: SocialMonthlySnapshot[];
+  lastSocialNewsPeriod: Record<string, number>;
   newsToAdd: NewsArticle[];
   triggeredEvent: GameEvent | null;
   achievements: Achievement[];
@@ -503,6 +547,9 @@ export function processMonthlyCycle(params: {
   indicators: CityIndicators;
   politics: PoliticsState;
   citizens: CitizenAgent[];
+  households?: Household[];
+  socialHistory?: SocialMonthlySnapshot[];
+  lastSocialNewsPeriod?: Record<string, number>;
   achievements: Achievement[];
   developmentLevel: number;
   decisionLogs: DecisionLogEntry[];
@@ -536,7 +583,9 @@ export function processMonthlyCycle(params: {
   let triggeredEvent: GameEvent | null = null;
   let endGameReport: EndGameReport | null = null;
 
-  recomputeCityGridMetrics(tiles, economy, politics);
+  const preGrid = recomputeCityGridMetrics(tiles, economy, politics);
+  let powerHeadroom = preGrid.totalPowerCapacity - preGrid.totalPowerDemand;
+  let waterHeadroom = preGrid.totalWaterCapacity - preGrid.totalWaterDemand;
 
   // 1. Private building evolution & organic concession construction
   let upgradedCount = 0;
@@ -550,10 +599,20 @@ export function processMonthlyCycle(params: {
       tile.building.level < 3
     ) {
       const def = BUILDING_CATALOG[tile.building.type];
+      const deltaPower = def.powerDemand * 0.55;
+      const deltaWater = def.waterDemand * 0.55;
       const threshold = tile.building.level === 1 ? 52000 : 88000;
       const taxFactor = economy.iptuRate <= 2.0 ? 0.16 : 0.05;
-      if (tile.landValue >= threshold && Math.random() < taxFactor && def.category !== 'infra') {
+      if (
+        tile.landValue >= threshold &&
+        powerHeadroom >= deltaPower + 6 &&
+        waterHeadroom >= deltaWater + 6 &&
+        Math.random() < taxFactor &&
+        def.category !== 'infra'
+      ) {
         tile.building.level = (tile.building.level + 1) as 1 | 2 | 3;
+        powerHeadroom -= deltaPower;
+        waterHeadroom -= deltaWater;
         upgradedCount++;
       }
     } else if (
@@ -562,6 +621,8 @@ export function processMonthlyCycle(params: {
       tile.concessionActive &&
       tile.terrain !== 'waterfront' &&
       !tile.conflict &&
+      powerHeadroom >= 14 &&
+      waterHeadroom >= 14 &&
       Math.random() < 0.25
     ) {
       // Private developer builds on granted concession lot
@@ -598,56 +659,39 @@ export function processMonthlyCycle(params: {
     }
   }
 
-  // Recompute urban grid metrics after private upgrades and constructions, before monthly finance & indicators
+  const monthSeq = (params.year - 1) * 12 + params.month;
+  const preSocial = params.indicators.socialIndicators;
+  const conservationStats = stepBuildingConservation(tiles, economy, monthSeq, {
+    purchasingPowerAvg: preSocial?.commercialDemand?.purchasingPowerAvg ?? 60,
+    economicStress: preSocial?.socialDemandPressure ?? 0,
+  });
+
+  // Recompute urban grid metrics after private upgrades, conservation, and constructions
   const grid = recomputeCityGridMetrics(tiles, economy, politics);
 
-  // 2. Population growth / migration
-  const currentPop = params.indicators.population;
-  const housingGap = grid.housingCapacity - currentPop;
-  const jobPull = grid.jobsTotal - currentPop * 0.72;
-  const taxDrag = (economy.iptuRate - 1.5) * 6 + (economy.issRate - 2.5) * 4;
-  const qolPull = (params.indicators.qualityOfLife - 50) * 0.55;
-  let popDelta = Math.round(
-    Math.max(-35, Math.min(85, housingGap * 0.18 + jobPull * 0.12 + qolPull - taxDrag)),
+  // 2. Deterministic family-level migration (replaces citizens.slice and random spawns)
+  const migrationResult = stepCityMigration({
+    population: params.indicators.population,
+    citizens,
+    households: params.households ?? [],
+    tiles,
+    economy,
+    qualityOfLife: params.indicators.qualityOfLife,
+    housingCapacity: grid.housingCapacity,
+    jobsTotal: grid.jobsTotal,
+    socialIndicators: preSocial,
+    month: params.month,
+    year: params.year,
+  });
+  const newPop = migrationResult.newPopulation;
+  citizens = migrationResult.citizens;
+
+  // 3. Economy calculations (scaled by real household commercial demand, without double-deducting social transfers)
+  const preCommercialDemand = computeCommercialDemandSummary(
+    migrationResult.households,
+    citizens,
+    newPop,
   );
-  if (currentPop + popDelta < 30) popDelta = 30 - currentPop;
-  const newPop = Math.max(30, currentPop + popDelta);
-
-  // Scale visible 3D citizen agents smoothly (between 24 and 110)
-  const targetAgentCount = Math.min(110, Math.max(24, Math.round(18 + Math.sqrt(newPop) * 1.45)));
-  const homes = tiles.filter((t) => t.building && BUILDING_CATALOG[t.building.type].housingCapacity > 0);
-  const workplaces = tiles.filter(
-    (t) =>
-      t.building &&
-      BUILDING_CATALOG[t.building.type].jobsProvided > 0 &&
-      t.building.powered &&
-      t.building.watered,
-  );
-
-  if (citizens.length < targetAgentCount && homes.length > 0) {
-    const toAdd = Math.min(8, targetAgentCount - citizens.length);
-    for (let k = 0; k < toAdd; k++) {
-      const h = homes[Math.floor(Math.random() * homes.length)];
-      const canHaveJob = grid.jobsTotal > 0 && workplaces.length > 0 && k < grid.jobsTotal;
-      const w = canHaveJob ? workplaces[Math.floor(Math.random() * workplaces.length)] : null;
-      const access = computeBuildingAccess(tiles, h);
-      citizens.push(
-        createCitizenAgent(
-          citizens.length + k + params.year * 100 + params.month * 10,
-          `${h.x},${h.z}`,
-          w?.building?.id || null,
-          w ? BUILDING_CATALOG[w.building!.type].name : null,
-          access.sidewalkPoint.x,
-          access.sidewalkPoint.z,
-          h.building?.id || null,
-        ),
-      );
-    }
-  } else if (citizens.length > targetAgentCount) {
-    citizens = citizens.slice(0, targetAgentCount);
-  }
-
-  // 3. Economy calculations
   let iptu = 0;
   let iss = 0;
   let servicesAndConcessions = 0;
@@ -661,12 +705,20 @@ export function processMonthlyCycle(params: {
     if (tile.road === 'avenida') buildingMaintenance += BUILDING_CATALOG.avenida.monthlyMaintenance;
     if (tile.building) {
       const def = BUILDING_CATALOG[tile.building.type];
+      const isAbandoned =
+        tile.building.conservationState === 'abandonado' ||
+        (tile.building.condition ?? 100) < 15 ||
+        tile.building.constructionStage === 'abandoned';
       const lvlMult = tile.building.level === 1 ? 1 : tile.building.level === 2 ? 1.55 : 2.2;
-      const opFactor = tile.building.powered && tile.building.watered ? 1 : 0.45;
+      const opFactor = isAbandoned ? 0 : tile.building.powered && tile.building.watered ? 1 : 0.45;
       if (tile.building.ownerType === 'private') {
-        iptu += (tile.landValue * (economy.iptuRate / 100)) * 0.042 * lvlMult;
-        if (def.category === 'commercial' || def.category === 'industrial') {
-          const baseRev = def.monthlyRevenue * lvlMult * opFactor;
+        if (!isAbandoned) {
+          iptu += (tile.landValue * (economy.iptuRate / 100)) * 0.042 * lvlMult;
+        }
+        if ((def.category === 'commercial' || def.category === 'industrial') && !isAbandoned) {
+          const demandFactor =
+            def.category === 'commercial' ? preCommercialDemand.demandRealizationFactor : 1;
+          const baseRev = def.monthlyRevenue * lvlMult * opFactor * demandFactor;
           commercialRevenueBase += baseRev;
           iss += baseRev * (economy.issRate / 2.5);
         }
@@ -674,7 +726,7 @@ export function processMonthlyCycle(params: {
         buildingMaintenance += def.monthlyMaintenance;
         servicesAndConcessions += def.monthlyRevenue * opFactor;
       }
-      if (def.category === 'industrial') industrialCount++;
+      if (def.category === 'industrial' && !isAbandoned) industrialCount++;
     }
   }
 
@@ -697,7 +749,7 @@ export function processMonthlyCycle(params: {
   const eduExp = Math.round((6500 + newPop * 30) * economy.budgetEducation);
   const safetyExp = Math.round((5500 + newPop * 22) * economy.budgetSafety);
   const transitExp = Math.round((buildingMaintenance * 0.45 + newPop * 12) * economy.budgetTransit);
-  const socialExp = Math.round((3500 + newPop * 18) * economy.budgetSocial);
+  const socialExp = Math.round((5500 + newPop * 32) * economy.budgetSocial);
   const policyExp = politics.activePolicies.length * 3800;
   const debtInterest = economy.debt > 0 ? Math.round(economy.debt * 0.025) : 0;
 
@@ -738,7 +790,7 @@ export function processMonthlyCycle(params: {
     debtInterest,
   };
 
-  // 4. City Indicators
+  // 4. City Indicators & Household Socioeconomic Closing
   const laborForce = Math.round(newPop * 0.62);
   const effectiveJobs = Math.max(0, grid.jobsTotal);
   const employed =
@@ -760,23 +812,84 @@ export function processMonthlyCycle(params: {
   );
   const health = Math.max(10, Math.min(100, Math.round(grid.avgHealth - grid.avgPollution * 0.35)));
   const education = Math.max(10, Math.min(100, Math.round(grid.avgEducation)));
-  const qualityOfLife = Math.round(
+  const baseQualityOfLife = Math.round(
     safety * 0.2 + health * 0.22 + education * 0.18 + housingIndex * 0.2 + mobility * 0.1 + grid.avgHappiness * 0.1,
   );
   const economicDevelopment = Math.min(
     100,
     Math.round(20 + Math.sqrt(commercialRevenueBase / 1200) * 6 + (100 - unemploymentRate) * 0.25),
   );
-  const inequality = Math.max(
+  const baseInequality = Math.max(
     12,
     Math.min(85, Math.round(32 + unemploymentRate * 0.7 - economy.budgetSocial * 10 - housingIndex * 0.12)),
   );
 
+  // Reconcile households, social services (shelter/restaurant/qualification), workplaces, then monthly household closing
+  const baseHouseholds = reconcileHouseholds(
+    tiles,
+    citizens,
+    migrationResult.households,
+    params.day,
+    params.year,
+    { includeUnhoused: true },
+    params.month,
+  );
+  const socialServicesSummary = stepSocialServicesMonthly({
+    households: baseHouseholds,
+    citizens,
+    tiles,
+    economy,
+    population: newPop,
+    day: params.day,
+    month: params.month,
+    year: params.year,
+    syncOnly: false,
+  });
+  const reconciledWorkplaces = reconcileWorkplaces(tiles, citizens, params.day, params.year, params.month);
+
+  const householdCycle = processHouseholdMonthlyEconomy({
+    households: baseHouseholds,
+    citizens,
+    tiles,
+    economy,
+    politics,
+    population: newPop,
+    housingDeficit,
+    day: params.day,
+    month: params.month,
+    year: params.year,
+  });
+
+  const socialIndicators = computeCitySocialIndicators({
+    households: householdCycle.households,
+    citizens,
+    population: newPop,
+    macroUnemploymentRate: unemploymentRate,
+    assistanceSummary: householdCycle.assistanceSummary,
+    tiles,
+    socialServicesSummary,
+    migrationSummary: migrationResult.summary,
+  });
+
+  const inequality = Math.max(
+    12,
+    Math.min(
+      85,
+      Math.round(
+        baseInequality * 0.5 +
+          (socialIndicators.povertyRate * 0.45 + socialIndicators.averageVulnerability * 0.35),
+      ),
+    ),
+  );
+  const foodQolAdjust = (socialIndicators.averageFoodSecurity - 70) * 0.12;
+  const qualityOfLife = Math.max(8, Math.min(100, Math.round(baseQualityOfLife + foodQolAdjust)));
+
   const taxPopImpact = (1.6 - economy.iptuRate) * 2.5 + (2.6 - economy.issRate) * 1.5;
   const debtPenalty = economy.debt > 500000 ? 3.5 : economy.debt > 0 ? 1.2 : 0;
+  const socialTrustDelta = socialIndicators.hooks.institutionalTrustDelta * 0.45;
   const targetPopularity = Math.max(
     5,
-    Math.min(99, qualityOfLife * 0.72 + (100 - unemploymentRate) * 0.22 + taxPopImpact - debtPenalty),
+    Math.min(99, qualityOfLife * 0.72 + (100 - unemploymentRate) * 0.22 + taxPopImpact - debtPenalty + socialTrustDelta),
   );
   const popularity = Math.round(params.indicators.popularity * 0.65 + targetPopularity * 0.35);
 
@@ -797,10 +910,90 @@ export function processMonthlyCycle(params: {
     pollution: grid.avgPollution,
     economicDevelopment,
     inequality,
+    socialIndicators,
   };
 
-  // Update citizens based on new indicators
+  // Update citizens based on new indicators & household socioeconomic metrics
   updateCitizenAttributesAndThoughts(citizens, tiles, indicators, economy);
+
+  const periodSeq = (params.year - 1) * 12 + params.month;
+  const lastSocialNewsPeriod: Record<string, number> = { ...(params.lastSocialNewsPeriod ?? {}) };
+  const canEmitSocialNews = (topic: string) => {
+    const last = lastSocialNewsPeriod[topic];
+    if (last === undefined || periodSeq - last >= SOCIAL_CONFIG.newsTopicCooldownMonths) {
+      lastSocialNewsPeriod[topic] = periodSeq;
+      return true;
+    }
+    return false;
+  };
+
+  if (conservationStats.newlyAbandoned > 0 && canEmitSocialNews('building_abandonment')) {
+    newsToAdd.push({
+      id: `news_soc_aband_${params.year}_${params.month}`,
+      day: params.day,
+      month: params.month,
+      year: params.year,
+      category: 'Cidade',
+      headline: `${conservationStats.newlyAbandoned} imóvel(is) entraram em estado de abandono`,
+      summary: 'Falta de infraestrutura básica ou baixa manutenção deteriorou construções; é possível reabilitar pelo inspetor.',
+    });
+  } else if ((socialIndicators.homelessHouseholds ?? 0) >= 2 && canEmitSocialNews('homelessness')) {
+    newsToAdd.push({
+      id: `news_soc_homeless_${params.year}_${params.month}`,
+      day: params.day,
+      month: params.month,
+      year: params.year,
+      category: 'Habitação',
+      headline: `Desabrigo atinge ${socialIndicators.homelessPeople ?? 0} moradores e pressiona rede de acolhimento`,
+      summary: 'Construção de Conjunto Habitacional, Abrigo Municipal e Renegociação ajudam a conter a crise habitacional.',
+    });
+  } else if (socialIndicators.foodInsecurityRate >= 18 && canEmitSocialNews('food_insecurity')) {
+    newsToAdd.push({
+      id: `news_soc_food_${params.year}_${params.month}`,
+      day: params.day,
+      month: params.month,
+      year: params.year,
+      category: 'Social',
+      headline: `Insegurança alimentar atinge ${socialIndicators.foodInsecurityRate}% das famílias`,
+      summary:
+        socialIndicators.socialAssistanceQueue > 0
+          ? `Observatório Social aponta ${socialIndicators.socialAssistanceQueue} moradores aguardando auxílio alimentar e comércio local pressionado.`
+          : 'Alta nos custos básicos exige fortalecimento da rede de assistência e abastecimento alimentar.',
+    });
+  } else if (socialIndicators.housingStressRate >= 30 && canEmitSocialNews('housing_stress')) {
+    newsToAdd.push({
+      id: `news_soc_house_${params.year}_${params.month}`,
+      day: params.day,
+      month: params.month,
+      year: params.year,
+      category: 'Habitação',
+      headline: `Pressão habitacional afeta ${socialIndicators.housingStressRate}% dos domicílios`,
+      summary: 'Aluguéis elevados e déficit residencial ampliam demanda por políticas habitacionais.',
+    });
+  } else if (
+    socialIndicators.povertyRate <= 10 &&
+    socialIndicators.averageFoodSecurity >= 78 &&
+    householdCycle.assistanceSummary.coverageRate >= 75 &&
+    canEmitSocialNews('social_stability')
+  ) {
+    newsToAdd.push({
+      id: `news_soc_ok_${params.year}_${params.month}`,
+      day: params.day,
+      month: params.month,
+      year: params.year,
+      category: 'Social',
+      headline: 'Rede de proteção social consolida segurança alimentar nos bairros',
+      summary: `Cobertura assistencial alcança ${householdCycle.assistanceSummary.coverageRate}% das famílias elegíveis com queda na vulnerabilidade.`,
+    });
+  }
+
+  const nextSnapshot = buildSocialMonthlySnapshot(params.month, params.year, newPop, socialIndicators);
+  const existingHistory = params.socialHistory ? [...params.socialHistory] : [];
+  const lastSnap = existingHistory[existingHistory.length - 1];
+  const socialHistory =
+    lastSnap && lastSnap.year === params.year && lastSnap.month === params.month
+      ? [...existingHistory.slice(0, -1), nextSnapshot]
+      : [...existingHistory, nextSnapshot].slice(-12);
 
   // 5. Politics, Câmara Municipal & Impeachment
   const avgCouncilorSupport = Math.round(
@@ -919,9 +1112,19 @@ export function processMonthlyCycle(params: {
     endGameReport = buildEndGameReport('collapsed', indicators, economy, politics, params.year, decisionLogs);
   }
 
-  // 7. Land Conflicts & Random Dilemmas
-  if (!endGameReport && Math.random() < 0.34) {
-    triggeredEvent = generateDynamicEvent(tiles, indicators, economy, params.cityName);
+  // 7. Land Conflicts (housing-crisis driven) & Random Dilemmas
+  if (!endGameReport) {
+    const crisisOccupation = maybeTriggerHousingOccupationEvent({
+      tiles,
+      indicators,
+      homelessHouseholds: socialIndicators.homelessHouseholds ?? 0,
+      housingStressRate: socialIndicators.housingStressRate,
+    });
+    if (crisisOccupation) {
+      triggeredEvent = crisisOccupation;
+    } else if (Math.random() < 0.3) {
+      triggeredEvent = generateDynamicEvent(tiles, indicators, economy, params.cityName);
+    }
   }
 
   // 8. Dynamic Cidade News Generation
@@ -971,6 +1174,10 @@ export function processMonthlyCycle(params: {
     indicators,
     politics,
     citizens,
+    households: householdCycle.households,
+    workplaces: reconciledWorkplaces,
+    socialHistory,
+    lastSocialNewsPeriod,
     newsToAdd,
     triggeredEvent,
     achievements,

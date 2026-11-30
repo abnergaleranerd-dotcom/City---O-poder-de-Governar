@@ -31,6 +31,11 @@ export type BuildingTypeId =
   | 'delegacia'
   | 'bombeiros'
   | 'centro_profissionalizante'
+  | 'centro_assistencia'
+  | 'abrigo_municipal'
+  | 'restaurante_popular'
+  | 'centro_qualificacao'
+  | 'conjunto_habitacional'
   | 'praca'
   | 'parque'
   | 'estadio'
@@ -76,6 +81,13 @@ export type BuildingLifecycleStage =
   | 'remodeling'
   | 'abandoned';
 
+export type BuildingConservationState =
+  | 'excelente'
+  | 'conservado'
+  | 'desgastado'
+  | 'precario'
+  | 'abandonado';
+
 export interface PlacedBuilding {
   id: string;
   type: BuildingTypeId;
@@ -88,6 +100,8 @@ export interface PlacedBuilding {
   connectedRoad: boolean;
   builtAtDay: number;
   condition: number; // 0-100
+  conservationState?: BuildingConservationState;
+  abandonedSinceMonth?: number;
   constructionStage?: BuildingLifecycleStage;
   constructionProgress?: number; // 0-100
   occupantIds?: string[];
@@ -205,6 +219,156 @@ export interface PathPoint {
   z: number;
 }
 
+export type CitizenSkinToneId = 'claro' | 'oliva' | 'pardo' | 'escuro';
+export type CitizenHairStyleId = 'curto' | 'medio' | 'coque' | 'cacheado' | 'careca';
+export type CitizenOutfitStyleId = 'casual' | 'social' | 'esportivo' | 'uniforme';
+
+export interface CitizenAppearance {
+  skinTone: CitizenSkinToneId;
+  skinColor: number;
+  hairStyle: CitizenHairStyleId;
+  hairColor: number;
+  shirtColor: number;
+  pantsColor: number;
+  shoesColor: number;
+  outfitStyle: CitizenOutfitStyleId;
+  heightScale: number;
+  ageVariant: 'youth' | 'adult' | 'elder';
+}
+
+export type CitizenLifeEventCategory =
+  | 'moradia'
+  | 'trabalho'
+  | 'saude'
+  | 'educacao'
+  | 'social'
+  | 'cidade'
+  | 'economia';
+
+export interface CitizenLifeEvent {
+  day: number;
+  month?: number;
+  year: number;
+  category: CitizenLifeEventCategory;
+  text: string;
+}
+
+export type SocialInteractionKind =
+  | 'greeting'
+  | 'conversation'
+  | 'group_walk'
+  | 'plaza_rest'
+  | 'cafe_hangout'
+  | 'waiting_friend';
+
+export interface SocialInteraction {
+  id: string;
+  kind: SocialInteractionKind;
+  participantIds: string[];
+  x: number;
+  z: number;
+  remainingHours: number;
+  targetDurationHours: number;
+  animState: CitizenAnimState;
+  purpose: string;
+  venueBuildingId?: string | null;
+}
+
+export type SocioeconomicClass =
+  | 'alta_vulnerabilidade'
+  | 'baixa_renda'
+  | 'classe_media_baixa'
+  | 'classe_media'
+  | 'classe_alta';
+
+export type FoodSecurityState =
+  | 'segura'
+  | 'inseguranca_leve'
+  | 'inseguranca_moderada'
+  | 'inseguranca_grave';
+
+export type VulnerabilityLevel = 'baixa' | 'moderada' | 'alta' | 'critica';
+
+export type PovertyLevel =
+  | 'nao_pobre'
+  | 'vulneravel'
+  | 'pobre'
+  | 'pobreza_extrema';
+
+export type HousingOccupancyMode =
+  | 'propria'
+  | 'alugada'
+  | 'cedida'
+  | 'financiada'
+  | 'habitacao_social'
+  | 'moradia_temporaria'
+  | 'abrigo'
+  | 'sem_moradia';
+
+export type HousingStatus =
+  | 'estavel'
+  | 'pressionada'
+  | 'risco_despejo'
+  | 'abrigada'
+  | 'sem_moradia';
+
+export type DebtCategory = 'rent' | 'mortgage' | 'energy' | 'water' | 'credit' | 'other';
+
+export type DebtBreakdown = Record<DebtCategory, number>;
+
+export interface RenegotiationPlan {
+  active: boolean;
+  originalAmount: number;
+  remainingAmount: number;
+  monthlyInstallment: number;
+  monthsLeft: number;
+  startedMonth: number;
+  startedYear: number;
+}
+
+export type EmploymentStatus =
+  | 'empregado'
+  | 'desempregado'
+  | 'estudante'
+  | 'aposentado'
+  | 'dependente';
+
+export type SocialProgramId =
+  | 'auxilio_alimentar'
+  | 'transferencia_renda'
+  | 'auxilio_emergencial'
+  | 'apoio_habitacional'
+  | 'qualificacao_profissional';
+
+export interface CitizenFinancialRecord {
+  day: number;
+  month: number;
+  year: number;
+  income: number;
+  benefits: number;
+  expenses: number;
+  balance: number;
+  debt: number;
+  event: string;
+}
+
+export interface HouseholdFinancialSnapshot {
+  day: number;
+  month: number;
+  year: number;
+  totalIncome: number;
+  socialBenefits: number;
+  essentialExpenses: number;
+  nonEssentialExpenses: number;
+  housingCost: number;
+  reserves: number;
+  unmetExpenses: number;
+  arrears: number;
+  debt: number;
+  foodSecurityScore: number;
+  vulnerabilityScore: number;
+}
+
 export interface CitizenAgent {
   id: string;
   name: string;
@@ -277,6 +441,11 @@ export interface CitizenAgent {
   occupiedSpotId?: string | null;
   sittingYaw?: number;
   appearanceSeed?: number;
+  // Living Neighborhood — Persistent identity, life history & social interactions
+  appearance?: CitizenAppearance;
+  lifeEvents?: CitizenLifeEvent[];
+  socialInteractionId?: string | null;
+  socialRole?: 'initiator' | 'partner' | null;
   // Quality & Natural Life — Render interpolation & explicit bench FSM phase
   prevX?: number;
   prevZ?: number;
@@ -284,6 +453,30 @@ export interface CitizenAgent {
   benchPhase?: 'approaching' | 'turning' | 'sitting' | 'standing_up' | null;
   benchTimer?: number;
   unmetDemandCategory?: 'health' | 'education' | 'food' | 'work' | 'housing' | 'leisure' | null;
+  // Sprint 01 — Individual Socioeconomic Continuity
+  salary?: number;
+  pensionIncome?: number;
+  benefitsReceived?: number;
+  employmentStatus?: EmploymentStatus;
+  unemploymentMonths?: number;
+  debt?: number;
+  arrears?: number;
+  purchasingPower?: number; // 0-100
+  consumptionCapacity?: number; // 0-100
+  patrimony?: number;
+  vulnerabilityScore?: number; // 0-100
+  vulnerabilityLevel?: VulnerabilityLevel;
+  foodSecurityScore?: number; // 0-100
+  foodSecurityState?: FoodSecurityState;
+  foodProvisionRatio?: number; // 0-1 actual household food stock coverage
+  hasCommunityMealAccess?: boolean;
+  chronicHealthPenalty?: number; // cumulative health penalty from prolonged hunger/malnutrition
+  lastEconomyPeriodKey?: string;
+  povertyLevel?: PovertyLevel;
+  qualificationTier?: 0 | 1 | 2;
+  qualificationProgress?: number; // months completed toward current qualification
+  enrolledQualificationId?: string | null;
+  financialHistory?: CitizenFinancialRecord[];
 }
 
 export interface Household {
@@ -294,6 +487,49 @@ export interface Household {
   memberIds: string[];
   monthlyRent: number;
   happiness: number;
+  // Sprint 01 — Consolidated Household Economy
+  occupancyMode?: HousingOccupancyMode;
+  totalIncome?: number;
+  socialBenefits?: number;
+  reserves?: number;
+  housingCost?: number;
+  foodExpense?: number;
+  foodRequiredCost?: number;
+  foodOwnSpend?: number;
+  foodAidUsed?: number;
+  foodAcquired?: number;
+  foodUnmetNeed?: number;
+  foodStockMeals?: number;
+  foodProvisionRatio?: number;
+  energyAndWaterExpense?: number;
+  transportExpense?: number;
+  healthExpense?: number;
+  educationExpense?: number;
+  essentialExpenses?: number;
+  nonEssentialExpenses?: number;
+  monthlyBalance?: number;
+  unmetExpenses?: number;
+  arrears?: number;
+  debt?: number;
+  debtBreakdown?: DebtBreakdown;
+  arrearsBreakdown?: DebtBreakdown;
+  arrearsMonths?: number;
+  renegotiationPlan?: RenegotiationPlan | null;
+  evictionRisk?: number; // 0-100
+  housingStatus?: HousingStatus;
+  shelterBuildingId?: string | null;
+  povertyLevel?: PovertyLevel;
+  foodSecurityScore?: number;
+  foodSecurityState?: FoodSecurityState;
+  foodInsecurityMonths?: number;
+  vulnerabilityScore?: number;
+  vulnerabilityLevel?: VulnerabilityLevel;
+  socioeconomicClass?: SocioeconomicClass;
+  assistanceProgramIds?: SocialProgramId[];
+  waitingForAssistance?: boolean;
+  unmetDemandPriority?: number;
+  lastProcessedPeriodKey?: string;
+  financialHistory?: HouseholdFinancialSnapshot[];
 }
 
 export interface Workplace {
@@ -398,6 +634,12 @@ export interface CitySimulationStats {
   roadNodes: number;
   cachedRoutes: number;
   collisionHits?: number;
+  physicalOverlaps?: number;
+  vehicleOverlaps?: number;
+  pedestrianOverlaps?: number;
+  staticOverlaps?: number;
+  reservedIntersections?: number;
+  rejectedPlacements?: number;
   worldObjects?: number;
 }
 
@@ -411,7 +653,13 @@ export type ThematicMapMode =
   | 'health'
   | 'employment'
   | 'happiness'
-  | 'coverage';
+  | 'coverage'
+  | 'vulnerability'
+  | 'income'
+  | 'foodSecurity'
+  | 'assistanceAccess'
+  | 'housingPressure'
+  | 'buildingConservation';
 
 export type InteractionTool =
   | 'select'
@@ -458,6 +706,142 @@ export interface EconomyState {
   };
 }
 
+export interface SocialProgramStatus {
+  id: SocialProgramId;
+  name: string;
+  active: boolean;
+  operational: boolean;
+  beneficiaries: number;
+  spent: number;
+  description: string;
+}
+
+export interface SocialAssistanceSummary {
+  allocatedBudget: number;
+  assistanceCap: number;
+  assistanceSpent: number;
+  remainingAssistanceBudget: number;
+  foodAidSpend: number;
+  cashTransferSpend: number;
+  beneficiaryHouseholds: number;
+  beneficiaryPopulationEstimate: number;
+  waitingHouseholds: number;
+  waitingPopulationEstimate: number;
+  eligibleHouseholds: number;
+  coverageRate: number; // 0-100
+  averageBenefitPerHousehold: number;
+  programs: SocialProgramStatus[];
+}
+
+export interface SocialSystemHooks {
+  housingStressRatio: number; // 0-100
+  informalityPressure: number; // 0-100
+  institutionalTrustDelta: number; // -20..+20
+  socialTensionIndex: number; // 0-100
+  migrationPushFactor: number; // -30..+30
+}
+
+export interface SocialServicesMonthlySummary {
+  crasCount: number;
+  crasCapacityHouseholds: number;
+  shelterCount: number;
+  shelterCapacityPeople: number;
+  shelteredPeople: number;
+  shelteredHouseholds: number;
+  shelterOccupancyPct: number;
+  restaurantCount: number;
+  restaurantOperational: boolean;
+  restaurantMealCapacity: number;
+  restaurantMealsServed: number;
+  restaurantQueue: number;
+  restaurantSubsidyCost: number;
+  qualificationCenterCount: number;
+  qualificationEnrolled: number;
+  qualificationCompletedTotal: number;
+  socialHousingUnits: number;
+  socialHousingOccupied: number;
+}
+
+export interface MigrationSummary {
+  arrivedHouseholds: number;
+  departedHouseholds: number;
+  arrivedPeople: number;
+  departedPeople: number;
+  netMigration: number;
+  driverSummary: string;
+}
+
+export interface CommercialDemandSummary {
+  foodConsumption: number;
+  essentialConsumption: number;
+  nonEssentialConsumption: number;
+  totalHouseholdDemand: number;
+  purchasingPowerAvg: number;
+  demandRealizationFactor: number;
+}
+
+export interface SocialMonthlySnapshot {
+  month: number;
+  year: number;
+  label: string;
+  population: number;
+  povertyRate: number;
+  extremePovertyRate: number;
+  foodInsecurityRate: number;
+  severeFoodInsecurityRate: number;
+  unemploymentRate: number;
+  averageHouseholdIncome: number;
+  averageFoodSecurity: number;
+  averageVulnerability: number;
+  assistanceCoverageRate: number;
+  assistanceSpent: number;
+  homelessRate?: number;
+  inadimplencyRate?: number;
+  netMigration?: number;
+}
+
+export interface CitySocialIndicators {
+  populationByClass: Record<SocioeconomicClass, number>;
+  classSharesPct: Record<SocioeconomicClass, number>;
+  povertyRate: number; // %
+  extremePovertyRate: number; // %
+  foodInsecurityRate: number; // %
+  severeFoodInsecurityRate: number; // %
+  realUnemploymentRate: number; // %
+  longTermUnemploymentRate: number; // %
+  averageHouseholdIncome: number;
+  medianHouseholdIncome: number;
+  averageHouseholdReserves: number;
+  householdDebtRate: number; // %
+  housingStressRate: number; // %
+  averageVulnerability: number; // 0-100
+  averageFoodSecurity: number; // 0-100
+  socialAssistanceCoverage: number; // 0-100
+  socialAssistanceQueue: number; // estimated people waiting
+  socialDemandPressure: number; // 0-100
+  agentSampleSize: number;
+  householdSampleSize: number;
+  isSmallSampleEstimate: boolean;
+  assistanceSummary: SocialAssistanceSummary;
+  hooks: SocialSystemHooks;
+  // Sprint 02 — Poverty, Housing, Social Services, Deterioration & Migration metrics
+  homelessHouseholds?: number;
+  homelessPeople?: number;
+  homelessRate?: number;
+  shelteredHouseholds?: number;
+  shelteredPeople?: number;
+  socialHousingHouseholds?: number;
+  inadimplentHouseholds?: number;
+  inadimplencyRate?: number;
+  renegotiatingHouseholds?: number;
+  activeOccupations?: number;
+  deterioratedBuildings?: number;
+  abandonedBuildings?: number;
+  socialServicesSummary?: SocialServicesMonthlySummary;
+  migrationSummary?: MigrationSummary;
+  commercialDemand?: CommercialDemandSummary;
+}
+
 export interface CityIndicators {
   population: number;
   jobsTotal: number;
@@ -483,6 +867,7 @@ export interface CityIndicators {
     housing: number;
     leisure: number;
   };
+  socialIndicators?: CitySocialIndicators;
 }
 
 export interface Councilor {
@@ -578,6 +963,30 @@ export interface DecisionLogEntry {
   day: number;
   year: number;
   text: string;
+}
+
+export type MayorObjectiveCategory =
+  | 'housing'
+  | 'jobs'
+  | 'health'
+  | 'education'
+  | 'leisure'
+  | 'infrastructure'
+  | 'economy';
+
+export interface MayorObjective {
+  id: string;
+  title: string;
+  motivation: string;
+  category: MayorObjectiveCategory;
+  initialValue: number;
+  currentValue: number;
+  targetValue: number;
+  progress: number; // 0..100
+  estimatedCost: number;
+  consequences: string;
+  completed: boolean;
+  rewardClaimed?: boolean;
 }
 
 export type EndGameOutcome = 'election_loss' | 'impeached' | 'resigned' | 'collapsed';
@@ -1175,6 +1584,126 @@ export const BUILDING_CATALOG: Record<BuildingTypeId, BuildingDefinition> = {
     isPublicAsset: true,
     description: 'Qualifica mão de obra para indústrias e serviços, elevando renda e emprego.',
   },
+  centro_assistencia: {
+    id: 'centro_assistencia',
+    name: 'Centro de Assistência Social (CRAS)',
+    category: 'public',
+    cost: 110000,
+    monthlyMaintenance: 6200,
+    monthlyRevenue: 0,
+    housingCapacity: 0,
+    jobsProvided: 26,
+    powerProvided: 0,
+    powerDemand: 8,
+    waterProvided: 0,
+    waterDemand: 8,
+    pollution: 0,
+    safetyBonus: 6,
+    healthBonus: 4,
+    educationBonus: 4,
+    happinessBonus: 10,
+    landValueBoost: 8000,
+    unlockLevel: 1,
+    radius: 8,
+    isPublicAsset: true,
+    description: 'Amplia cadastramento assistencial, reduz fila de benefícios e acompanha famílias vulneráveis.',
+  },
+  abrigo_municipal: {
+    id: 'abrigo_municipal',
+    name: 'Abrigo Municipal',
+    category: 'public',
+    cost: 125000,
+    monthlyMaintenance: 7400,
+    monthlyRevenue: 0,
+    housingCapacity: 0,
+    jobsProvided: 24,
+    powerProvided: 0,
+    powerDemand: 10,
+    waterProvided: 0,
+    waterDemand: 12,
+    pollution: 0,
+    safetyBonus: 4,
+    healthBonus: 8,
+    educationBonus: 2,
+    happinessBonus: 9,
+    landValueBoost: 4000,
+    unlockLevel: 1,
+    radius: 7,
+    isPublicAsset: true,
+    description: 'Acolhimento temporário que preserva famílias unidas, oferece proteção e facilita retorno à moradia.',
+  },
+  restaurante_popular: {
+    id: 'restaurante_popular',
+    name: 'Restaurante Popular',
+    category: 'public',
+    cost: 95000,
+    monthlyMaintenance: 5800,
+    monthlyRevenue: 0,
+    housingCapacity: 0,
+    jobsProvided: 22,
+    powerProvided: 0,
+    powerDemand: 10,
+    waterProvided: 0,
+    waterDemand: 12,
+    pollution: 1,
+    safetyBonus: 2,
+    healthBonus: 6,
+    educationBonus: 0,
+    happinessBonus: 12,
+    landValueBoost: 7000,
+    unlockLevel: 1,
+    radius: 7,
+    isPublicAsset: true,
+    description: 'Refeições subsidiadas de alta nutrição para combater fome e insegurança alimentar nos bairros.',
+  },
+  centro_qualificacao: {
+    id: 'centro_qualificacao',
+    name: 'Centro de Qualificação Profissional',
+    category: 'public',
+    cost: 160000,
+    monthlyMaintenance: 8500,
+    monthlyRevenue: 0,
+    housingCapacity: 0,
+    jobsProvided: 36,
+    powerProvided: 0,
+    powerDemand: 14,
+    waterProvided: 0,
+    waterDemand: 12,
+    pollution: 0,
+    safetyBonus: 4,
+    healthBonus: 0,
+    educationBonus: 44,
+    happinessBonus: 12,
+    landValueBoost: 18000,
+    unlockLevel: 2,
+    radius: 9,
+    isPublicAsset: true,
+    description: 'Capacitação técnica acessível que aumenta empregabilidade e progressão salarial.',
+  },
+  conjunto_habitacional: {
+    id: 'conjunto_habitacional',
+    name: 'Conjunto Habitacional Popular',
+    category: 'residential',
+    cost: 185000,
+    monthlyMaintenance: 3200,
+    monthlyRevenue: 1800,
+    housingCapacity: 160,
+    jobsProvided: 6,
+    powerProvided: 0,
+    powerDemand: 18,
+    waterProvided: 0,
+    waterDemand: 20,
+    pollution: 2,
+    safetyBonus: 3,
+    healthBonus: 0,
+    educationBonus: 0,
+    happinessBonus: 8,
+    landValueBoost: 10000,
+    unlockLevel: 1,
+    radius: 3,
+    isPublicAsset: true,
+    description: 'Habitação de interesse social com aluguel social limitado para combater desabrigo e déficit.',
+  },
   praca: {
     id: 'praca',
     name: 'Praça Arborizada',
@@ -1286,3 +1815,14 @@ export interface CitySaveDocument {
   developmentLevel: number;
   stateSnapshot: Record<string, unknown>;
 }
+
+export type TutorialStepId =
+  | 'cameraMoved'
+  | 'citizenInspected'
+  | 'roadBuilt'
+  | 'residenceBuilt'
+  | 'demandChecked'
+  | 'adminDecisionMade';
+
+export type TutorialProgress = Record<TutorialStepId, boolean>;
+

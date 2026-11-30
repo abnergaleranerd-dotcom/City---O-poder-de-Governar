@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -19,8 +19,14 @@ import {
   BUILDING_CATALOG,
   BuildingCategory,
   DEVELOPMENT_LEVELS,
+  GRID_SIZE,
 } from '../types/game';
-import { evaluateBuildPlacement, useGameStore } from '../store/useGameStore';
+import {
+  evaluateBuildPlacement,
+  getNavigationCache,
+  useGameStore,
+  validateMovePlacement,
+} from '../store/useGameStore';
 import { getBuildingThumbnails } from '../engine/buildingThumbnails';
 
 const CATEGORIES: { id: BuildingCategory; label: string }[] = [
@@ -33,7 +39,7 @@ const CATEGORIES: { id: BuildingCategory; label: string }[] = [
 ];
 
 export const BottomBuildDock: React.FC = () => {
-  const [expanded, setExpanded] = useState(true);
+  const [expanded, setExpanded] = useState(false);
   const [category, setCategory] = useState<BuildingCategory>('residential');
 
   const zenMode = useGameStore((s) => s.zenMode);
@@ -46,16 +52,36 @@ export const BottomBuildDock: React.FC = () => {
   const manualBuildRotated = useGameStore((s) => s.manualBuildRotated);
   const buildRotation = useGameStore((s) => s.buildRotation);
   const buildUndoCount = useGameStore((s) => s.buildUndoStack.length);
+  const citizens = useGameStore((s) => s.citizens);
+  const vehicles = useGameStore((s) => s.vehicles);
+  const moveSourceTile = useGameStore((s) => s.moveSourceTile);
 
   const setActiveTool = useGameStore((s) => s.setActiveTool);
   const rotateBuildPreview = useGameStore((s) => s.rotateBuildPreview);
   const undoLastBuild = useGameStore((s) => s.undoLastBuild);
+
+  const prevToolRef = useRef(activeTool);
+  useEffect(() => {
+    if (activeTool === 'build' && prevToolRef.current !== 'build') {
+      setExpanded(true);
+    }
+    prevToolRef.current = activeTool;
+  }, [activeTool]);
 
   const thumbnails = useMemo(() => getBuildingThumbnails(), []);
 
   if (zenMode) return null;
 
   const items = Object.values(BUILDING_CATALOG).filter((b) => b.category === category);
+
+  const placementOpts =
+    hoveredTileCoords && (activeTool === 'build' || (activeTool === 'move' && moveSourceTile))
+      ? {
+          registry: getNavigationCache().worldRegistry,
+          citizens,
+          vehicles,
+        }
+      : undefined;
 
   const placementEval =
     activeTool === 'build' && selectedBuildType && hoveredTileCoords
@@ -68,6 +94,27 @@ export const BottomBuildDock: React.FC = () => {
           developmentLevel,
           manualBuildRotated,
           buildRotation,
+          placementOpts,
+        )
+      : null;
+
+  const moveSourceBldg =
+    activeTool === 'move' && moveSourceTile
+      ? tiles[moveSourceTile.z * GRID_SIZE + moveSourceTile.x]?.building ?? null
+      : null;
+
+  const moveEval =
+    activeTool === 'move' && moveSourceTile && hoveredTileCoords && moveSourceBldg
+      ? validateMovePlacement(
+          tiles,
+          moveSourceTile.x,
+          moveSourceTile.z,
+          hoveredTileCoords.x,
+          hoveredTileCoords.z,
+          treasury,
+          manualBuildRotated,
+          buildRotation,
+          placementOpts,
         )
       : null;
 
@@ -124,6 +171,9 @@ export const BottomBuildDock: React.FC = () => {
                   <Route className="w-3 h-3" />
                   {placementEval.hasRoadAccess ? 'Via OK' : 'Sem via'}
                 </span>
+                {placementEval.hasDoorClearance === false && (
+                  <span className="text-[#A77642]">Frente obstruída</span>
+                )}
               </div>
               <span className="text-[#536877]">
                 {placementEval.monthlyRevenue > 0
@@ -134,6 +184,40 @@ export const BottomBuildDock: React.FC = () => {
               </span>
             </div>
           )}
+        </div>
+      )}
+
+      {/* Contextual Floating Move Preview Card */}
+      {moveEval && moveSourceBldg && hoveredTileCoords && (
+        <div
+          className={`pointer-events-none bg-[#F2F0E8] border-2 rounded-lg px-3.5 py-2 shadow-lg text-[#283B49] min-w-[300px] max-w-[440px] ${
+            moveEval.valid ? 'border-[#496B57]' : 'border-[#B43B3B]'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-1.5 min-w-0">
+              {moveEval.valid ? (
+                <CheckCircle2 className="w-4 h-4 text-[#496B57] shrink-0" />
+              ) : (
+                <AlertCircle className="w-4 h-4 text-[#B43B3B] shrink-0" />
+              )}
+              <span className="font-display font-bold text-xs truncate">
+                Mover {BUILDING_CATALOG[moveSourceBldg.type].name} · ({hoveredTileCoords.x}, {hoveredTileCoords.z})
+              </span>
+            </div>
+            <span className="font-mono-num text-xs font-bold text-[#283B49] shrink-0">
+              R$ {moveEval.moveFee.toLocaleString('pt-BR')}
+            </span>
+          </div>
+          <div className="mt-1 flex items-center justify-between gap-3 text-[11px]">
+            {moveEval.valid ? (
+              <span className="text-[#496B57] font-semibold">
+                Realocação segura · Entrada alinhada automaticamente
+              </span>
+            ) : (
+              <span className="text-[#B43B3B] font-semibold">{moveEval.reason}</span>
+            )}
+          </div>
         </div>
       )}
 

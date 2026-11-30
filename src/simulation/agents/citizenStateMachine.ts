@@ -28,6 +28,7 @@ import {
   sweepSegmentCapsule,
 } from '../navigation/worldRegistry';
 import { getHumanSpeedTilesPerSec, metersToTile, WORLD_SCALE } from '../worldScale';
+import { recordCitizenLifeEvent } from './citizenHistory';
 import { evaluateCitizenIntent, findBuildingTileById, findNearestMatchingBuilding } from './citizenNeeds';
 import { getScheduledSlot } from './citizenSchedule';
 
@@ -272,7 +273,7 @@ function stepBenchSequence(
     const dx = seat.x - c.x;
     const dz = seat.z - c.z;
     const dist = Math.hypot(dx, dz);
-    if (dist <= 0.032) {
+    if (dist <= 0.04) {
       c.x = seat.x;
       c.z = seat.z;
       c.lastValidX = seat.x;
@@ -285,26 +286,75 @@ function stepBenchSequence(
     } else if (physicalDt > 0) {
       const spd = metersToTile(0.85);
       const step = Math.min(dist, spd * physicalDt);
-      const nx = c.x + (dx / dist) * step;
-      const nz = c.z + (dz / dist) * step;
+      const dirX = dx / dist;
+      const dirZ = dz / dist;
+      const nx = c.x + dirX * step;
+      const nz = c.z + dirZ * step;
       const swept = sweepSegmentCapsule(registry, tiles, c.x, c.z, nx, nz, PEDESTRIAN_RADIUS * 0.72, {
-        allowedBenchBuildingId: seat.buildingId ?? null,
+        allowedSpotId: seat.id,
       });
       if (!swept.hit) {
         c.x = nx;
         c.z = nz;
         c.lastValidX = nx;
         c.lastValidZ = nz;
+        c.yaw = lerpAngle(c.yaw ?? seat.yaw, Math.atan2(dx, dz), physicalDt * 9);
+        c.currentSpeed = spd;
+        c.movementState = 'walking';
+        c.animState = 'WalkSlow';
       } else {
-        c.x = swept.safeX;
-        c.z = swept.safeZ;
-        c.benchPhase = 'turning';
-        c.benchTimer = 0.28;
+        // Never snap to 'turning'/'sitting' after collision! Try lateral slide toward clear side first.
+        const baseAngle = Math.atan2(dirZ, dirX);
+        let slid = false;
+        for (const aOff of [0.55, -0.55, 1.05, -1.05]) {
+          const sx = Math.cos(baseAngle + aOff);
+          const sz = Math.sin(baseAngle + aOff);
+          const ax = c.x + sx * step * 0.75;
+          const az = c.z + sz * step * 0.75;
+          const altSwept = sweepSegmentCapsule(
+            registry,
+            tiles,
+            c.x,
+            c.z,
+            ax,
+            az,
+            PEDESTRIAN_RADIUS * 0.72,
+            { allowedSpotId: seat.id },
+          );
+          if (!altSwept.hit) {
+            c.x = ax;
+            c.z = az;
+            c.lastValidX = ax;
+            c.lastValidZ = az;
+            c.yaw = lerpAngle(c.yaw ?? seat.yaw, Math.atan2(sx, sz), physicalDt * 8);
+            c.currentSpeed = spd * 0.75;
+            c.movementState = 'walking';
+            c.animState = 'WalkSlow';
+            slid = true;
+            break;
+          }
+        }
+        if (!slid) {
+          c.x = swept.safeX;
+          c.z = swept.safeZ;
+          c.currentSpeed = 0;
+          c.movementState = 'waiting';
+          c.animState = 'Wait';
+          c.benchTimer = Math.max(0, (c.benchTimer ?? 0.9) - physicalDt);
+          if (c.benchTimer <= 0) {
+            // Abort seat cleanly without premature sitting animation
+            releaseCitizenSpots(registry, c.id);
+            c.occupiedSpotId = null;
+            c.sittingYaw = undefined;
+            c.benchPhase = null;
+            c.benchTimer = 0;
+            c.animState = 'Idle';
+            c.movementState = 'stopped';
+            c.decisionCooldown = 0.25;
+            return false;
+          }
+        }
       }
-      c.yaw = lerpAngle(c.yaw ?? seat.yaw, Math.atan2(dx, dz), physicalDt * 9);
-      c.currentSpeed = spd;
-      c.movementState = 'walking';
-      c.animState = 'WalkSlow';
     }
     return true;
   }
@@ -333,7 +383,7 @@ function stepBenchSequence(
     }
     if ((c.activityUntilHour ?? 0) <= 0.02) {
       c.benchPhase = 'standing_up';
-      c.benchTimer = 0.52;
+      c.benchTimer = 1.15;
       c.animState = 'StandUp';
     }
     return true;
@@ -341,33 +391,77 @@ function stepBenchSequence(
 
   if (c.benchPhase === 'standing_up') {
     c.animState = 'StandUp';
-    c.benchTimer = Math.max(0, (c.benchTimer ?? 0.5) - physicalDt);
-    // Smoothly step forward off bench planks back onto approach point
+    c.benchTimer = Math.max(0, (c.benchTimer ?? 1.15) - physicalDt);
+    // Physically step off bench planks along validated swept path before EVER releasing reservation
     const dx = seat.approachX - c.x;
     const dz = seat.approachZ - c.z;
     const dist = Math.hypot(dx, dz);
-    if (dist > 0.015 && physicalDt > 0 && c.benchTimer < 0.35) {
-      const spd = metersToTile(0.75);
+    if (dist > 0.02 && physicalDt > 0 && c.benchTimer < 1.72) {
+      const spd = metersToTile(1.05);
       const step = Math.min(dist, spd * physicalDt);
-      const nx = c.x + (dx / dist) * step;
-      const nz = c.z + (dz / dist) * step;
+      const dirX = dx / dist;
+      const dirZ = dz / dist;
+      const nx = c.x + dirX * step;
+      const nz = c.z + dirZ * step;
       const swept = sweepSegmentCapsule(registry, tiles, c.x, c.z, nx, nz, PEDESTRIAN_RADIUS * 0.72, {
-        allowedBenchBuildingId: seat.buildingId ?? null,
+        allowedSpotId: seat.id,
       });
+      let stepped = false;
       if (!swept.hit) {
         c.x = nx;
         c.z = nz;
         c.lastValidX = nx;
         c.lastValidZ = nz;
+        c.yaw = lerpAngle(c.yaw ?? seat.yaw, Math.atan2(dx, dz), physicalDt * 9);
+        stepped = true;
+      } else {
+        const baseAngle = Math.atan2(dirZ, dirX);
+        for (const aOff of [0.55, -0.55, 1.05, -1.05]) {
+          const sx = Math.cos(baseAngle + aOff);
+          const sz = Math.sin(baseAngle + aOff);
+          const ax = c.x + sx * step * 0.78;
+          const az = c.z + sz * step * 0.78;
+          const altSwept = sweepSegmentCapsule(
+            registry,
+            tiles,
+            c.x,
+            c.z,
+            ax,
+            az,
+            PEDESTRIAN_RADIUS * 0.72,
+            { allowedSpotId: seat.id },
+          );
+          if (!altSwept.hit) {
+            c.x = ax;
+            c.z = az;
+            c.lastValidX = ax;
+            c.lastValidZ = az;
+            c.yaw = lerpAngle(c.yaw ?? seat.yaw, Math.atan2(sx, sz), physicalDt * 8);
+            stepped = true;
+            break;
+          }
+        }
       }
-      c.movementState = 'walking';
-      c.currentSpeed = spd;
+      if (stepped) {
+        c.movementState = 'walking';
+        c.currentSpeed = spd;
+        c.blockedReason = undefined;
+      } else {
+        c.movementState = 'waiting';
+        c.animState = 'Wait';
+        c.currentSpeed = 0;
+        c.blockedReason = 'Saída do banco bloqueada';
+      }
     } else {
       c.movementState = 'stopped';
       c.currentSpeed = 0;
     }
 
-    if ((c.benchTimer ?? 0) <= 0) {
+    const clearOfBench = !isCircleBlocked(registry, tiles, c.x, c.z, PEDESTRIAN_RADIUS * 0.72).blocked;
+    const distFromSeat = Math.hypot(c.x - seat.x, c.z - seat.z);
+    const reachedApproach = Math.hypot(seat.approachX - c.x, seat.approachZ - c.z) <= 0.045;
+
+    if (clearOfBench && (reachedApproach || distFromSeat >= 0.08 || c.benchTimer <= 0)) {
       c.benchPhase = null;
       c.benchTimer = 0;
       releaseCitizenSpots(registry, c.id);
@@ -376,8 +470,20 @@ function stepBenchSequence(
       c.animState = 'Idle';
       c.movementState = 'stopped';
       c.currentSpeed = 0;
+      c.blockedReason = undefined;
       c.decisionCooldown = 0;
       return false;
+    }
+
+    if (c.benchTimer <= 0) {
+      // Exit is blocked while still overlapping bench collider: wait safely & keep spot reserved (NO snap/teleport)
+      c.benchPhase = 'standing_up';
+      c.benchTimer = 0.65;
+      c.movementState = 'waiting';
+      c.animState = 'Wait';
+      c.currentSpeed = 0;
+      c.blockedReason = 'Saída do banco bloqueada';
+      return true;
     }
     return true;
   }
@@ -400,6 +506,8 @@ export function stepCitizenBehaviorAndMotion(
   hasActiveConflict: boolean,
   canMakeDecisionNow: boolean,
   vehicles: RoadVehicleSim[] = [],
+  month = 1,
+  year = 1,
 ): void {
   // Freeze completely when simulation is paused
   if (physicalDt <= 0 && calendarHoursDelta <= 0) {
@@ -416,7 +524,7 @@ export function stepCitizenBehaviorAndMotion(
       !c.insideBuildingId &&
       isCircleBlocked(registry, tiles, c.x, c.z, PEDESTRIAN_RADIUS * 0.85, {
         allowedBuildingId: c.targetBuildingId,
-        allowedBenchBuildingId: c.benchPhase ? c.targetBuildingId : null,
+        allowedSpotId: c.benchPhase ? c.occupiedSpotId : null,
       }).blocked
     ) {
       const safeNode = findNearestPedestrianNode(navCache.pedestrianGraph, c.x, c.z, 3, tiles, registry);
@@ -476,13 +584,16 @@ export function stepCitizenBehaviorAndMotion(
         c.z = currentBuilding.z;
         c.movementState = 'stopped';
         c.animState = c.behaviorState === 'Working' ? 'Work' : c.behaviorState === 'Shopping' ? 'Shop' : 'Idle';
-      } else if (c.behaviorState === 'Socializing' && c.talkingWithId) {
+      } else if (c.talkingWithId) {
         const partner = allCitizens.find((o) => o.id === c.talkingWithId);
-        if (partner && Math.hypot(partner.x - c.x, partner.z - c.z) < 1.3) {
-          c.yaw = lerpAngle(c.yaw ?? 0, Math.atan2(partner.x - c.x, partner.z - c.z), physicalDt * 6);
-          c.animState = 'Talk';
+        if (partner && !partner.insideBuildingId && Math.hypot(partner.x - c.x, partner.z - c.z) < 1.35) {
+          c.yaw = lerpAngle(c.yaw ?? 0, Math.atan2(partner.x - c.x, partner.z - c.z), Math.max(0.15, physicalDt * 6));
+          c.movementState = 'stopped';
+          c.animState = c.socialInteractionId ? (c.animState === 'Idle' || c.animState === 'Wait' ? c.animState : 'Talk') : 'Talk';
         } else {
           c.talkingWithId = null;
+          c.socialInteractionId = null;
+          c.socialRole = null;
           c.animState = 'Idle';
         }
       }
@@ -590,14 +701,59 @@ export function stepCitizenBehaviorAndMotion(
         return;
       }
 
-      // Exit current building onto its clear front entrance before routing
+      // Exit current building onto its clear front entrance/sidewalk (validated against world colliders; NEVER teleport)
       if (c.insideBuildingId && currentBuilding) {
         const curAccess = computeBuildingAccess(tiles, currentBuilding);
-        c.x = curAccess.entrancePoint.x;
-        c.z = curAccess.entrancePoint.z;
+        const dirX = curAccess.sidewalkPoint.x - curAccess.entrancePoint.x;
+        const dirZ = curAccess.sidewalkPoint.z - curAccess.entrancePoint.z;
+        const len = Math.hypot(dirX, dirZ) || 1;
+        const tanX = -dirZ / len;
+        const tanZ = dirX / len;
+        const exitCandidates: PathPoint[] = [
+          curAccess.entrancePoint,
+          curAccess.sidewalkPoint,
+          { x: curAccess.entrancePoint.x + tanX * 0.08, z: curAccess.entrancePoint.z + tanZ * 0.08 },
+          { x: curAccess.entrancePoint.x - tanX * 0.08, z: curAccess.entrancePoint.z - tanZ * 0.08 },
+          { x: curAccess.sidewalkPoint.x + tanX * 0.1, z: curAccess.sidewalkPoint.z + tanZ * 0.1 },
+          { x: curAccess.sidewalkPoint.x - tanX * 0.1, z: curAccess.sidewalkPoint.z - tanZ * 0.1 },
+        ];
+        const minExitPedSep = PEDESTRIAN_RADIUS * 1.45;
+        const exitPt = exitCandidates.find(
+          (pt) =>
+            Math.hypot(pt.x - currentBuilding.x, pt.z - currentBuilding.z) <= 0.92 &&
+            !isCircleBlocked(registry, tiles, pt.x, pt.z, PEDESTRIAN_RADIUS * 0.8, {
+              allowedBuildingId: currentBuilding.building?.id,
+              vehicles,
+            }).blocked &&
+            !allCitizens.some(
+              (o) =>
+                o.id !== c.id &&
+                !o.insideBuildingId &&
+                !o.benchPhase &&
+                Math.hypot(pt.x - o.x, pt.z - o.z) < minExitPedSep,
+            ),
+        );
+        if (!exitPt) {
+          c.x = currentBuilding.x;
+          c.z = currentBuilding.z;
+          c.lastValidX = currentBuilding.x;
+          c.lastValidZ = currentBuilding.z;
+          c.behaviorState = 'WaitingForPath';
+          c.movementState = 'waiting';
+          c.animState = 'Wait';
+          c.currentSpeed = 0;
+          c.blockedReason = 'Saída do edifício bloqueada';
+          c.thought = 'Aguardando a saída do imóvel desobstruir.';
+          c.decisionCooldown = 0.45;
+          c.state = mapBehaviorToLegacyState(c.behaviorState);
+          return;
+        }
+        c.x = exitPt.x;
+        c.z = exitPt.z;
         c.lastValidX = c.x;
         c.lastValidZ = c.z;
         c.insideBuildingId = null;
+        c.blockedReason = undefined;
       }
 
       const routed = assignRouteToTile(c, destTile, tiles, navCache);
@@ -663,6 +819,25 @@ export function stepCitizenBehaviorAndMotion(
           c.x = destBuilding.x;
           c.z = destBuilding.z;
           c.animState = arrivedBehavior === 'Working' ? 'Work' : arrivedBehavior === 'Shopping' ? 'Shop' : 'Idle';
+          const eventDay = ((Math.max(1, day) - 1) % 30) + 1;
+          const eventYear = Math.max(1, year);
+          if (arrivedBehavior === 'ReceivingMedicalCare') {
+            recordCitizenLifeEvent(c, {
+              day: eventDay,
+              month,
+              year: eventYear,
+              category: 'saude',
+              text: `Recebeu atendimento médico em ${BUILDING_CATALOG[destBuilding.building.type].name}.`,
+            });
+          } else if (arrivedBehavior === 'Studying') {
+            recordCitizenLifeEvent(c, {
+              day: eventDay,
+              month,
+              year: eventYear,
+              category: 'educacao',
+              text: `Frequentou aulas em ${BUILDING_CATALOG[destBuilding.building.type].name}.`,
+            });
+          }
         } else {
           c.insideBuildingId = null;
           if (c.occupiedSpotId && c.sittingYaw !== undefined) {
@@ -673,6 +848,17 @@ export function stepCitizenBehaviorAndMotion(
           } else {
             c.animState =
               arrivedBehavior === 'Socializing' || arrivedBehavior === 'Protesting' ? 'Talk' : 'Idle';
+          }
+          if (arrivedBehavior === 'Protesting') {
+            const eventDay = ((Math.max(1, day) - 1) % 30) + 1;
+            const eventYear = Math.max(1, year);
+            recordCitizenLifeEvent(c, {
+              day: eventDay,
+              month,
+              year: eventYear,
+              category: 'cidade',
+              text: 'Participou de manifestação por melhorias no bairro.',
+            });
           }
         }
         c.state = mapBehaviorToLegacyState(c.behaviorState);
@@ -728,45 +914,74 @@ export function stepCitizenBehaviorAndMotion(
         targetSpeed *= Math.max(0.45, dist / 0.28);
       }
 
-      // Personal-space lateral avoidance, right-hand pass deflection, queue braking, and pace sync
+      // Reciprocal RVO-inspired personal-space avoidance, right-hand pass deflection, and strict queue discipline
       let steerX = dirX;
       let steerZ = dirZ;
       const rightX = -dirZ;
       const rightZ = dirX;
+      const selfVx = dirX * targetSpeed;
+      const selfVz = dirZ * targetSpeed;
+      const safeSep = PEDESTRIAN_RADIUS * 2.4;
+
       for (let i = 0; i < allCitizens.length; i++) {
         const other = allCitizens[i];
         if (other.id === c.id || other.insideBuildingId) continue;
         const ox = c.x - other.x;
         const oz = c.z - other.z;
         const od = Math.hypot(ox, oz);
-        if (od > 0.0005 && od < 0.3) {
-          const towardOtherDot = ((-ox / od) * dirX) + ((-oz / od) * dirZ);
-          const otherFacingDot =
-            Math.sin(other.yaw ?? 0) * dirX + Math.cos(other.yaw ?? 0) * dirZ;
-          if (towardOtherDot > 0.35) {
-            if (od < PEDESTRIAN_RADIUS * 1.75) {
-              targetSpeed *= 0.25;
-            } else if ((other.currentSpeed ?? 0) < 0.03 && od < 0.17) {
-              targetSpeed *= 0.3;
-            } else {
-              targetSpeed = Math.min(targetSpeed, Math.max(metersToTile(0.65), (other.currentSpeed ?? baseSpeed) * 0.96));
-            }
-            if (otherFacingDot < -0.35) {
-              const passWeight = ((0.3 - od) / 0.3) * 0.85;
-              steerX += rightX * passWeight;
-              steerZ += rightZ * passWeight;
-            }
+        if (od <= 0.0005 || od > 0.44) continue;
+
+        const towardOtherDot = ((-ox / od) * dirX) + ((-oz / od) * dirZ);
+        const otherSpd = other.currentSpeed ?? 0;
+        const otherYaw = other.yaw ?? 0;
+        const otherDirX = Math.sin(otherYaw);
+        const otherDirZ = Math.cos(otherYaw);
+        const otherVx = otherDirX * otherSpd;
+        const otherVz = otherDirZ * otherSpd;
+        const headingDot = otherDirX * dirX + otherDirZ * dirZ;
+
+        // Relative velocity & time-to-closest-approach (RVO prediction)
+        const relX = -ox;
+        const relZ = -oz;
+        const rvx = selfVx - otherVx;
+        const rvz = selfVz - otherVz;
+        const rvSq = rvx * rvx + rvz * rvz;
+        const ttc = rvSq > 1e-6 ? Math.max(0, Math.min(1.4, -(relX * rvx + relZ * rvz) / rvSq)) : 0;
+        const minSep = Math.hypot(relX + rvx * ttc, relZ + rvz * ttc);
+
+        if (towardOtherDot > 0.32) {
+          if (od < PEDESTRIAN_RADIUS * 2.15) {
+            targetSpeed *= headingDot < -0.25 ? 0.55 : 0.12;
+          } else if (otherSpd < 0.03 && od < 0.2) {
+            targetSpeed *= 0.25;
+          } else if (headingDot > 0.5 && od < 0.26) {
+            // Queue following: pace behind pedestrian ahead without overtaking onto them
+            targetSpeed = Math.min(targetSpeed, Math.max(metersToTile(0.5), otherSpd * 0.92));
           }
-          const push = ((0.3 - od) / 0.3) * (od < PEDESTRIAN_RADIUS * 1.9 ? 1.15 : 0.48);
+
+          if (headingDot < -0.25 || minSep < safeSep) {
+            const urgency = Math.max((0.42 - od) / 0.42, (safeSep - minSep) / safeSep);
+            const passWeight = Math.min(1.4, Math.max(0.15, urgency * 1.15));
+            steerX += rightX * passWeight;
+            steerZ += rightZ * passWeight;
+          }
+        }
+
+        // Reciprocal separation force prevents body overlap even in dense crowds
+        if (od < 0.28) {
+          const push = ((0.28 - od) / 0.28) * (od < PEDESTRIAN_RADIUS * 2.0 ? 1.45 : 0.55);
           steerX += (ox / od) * push;
           steerZ += (oz / od) * push;
         }
       }
 
-      // Strict collision options: front door corridor ONLY when on final waypoint toward target building
+      // Strict collision options: front door corridor ONLY when on final waypoint toward target building + dynamic vehicles
       const isFinalWaypoint = c.pathIndex === c.path.length - 1;
       const collisionOpts = {
         allowedBuildingId: isFinalWaypoint ? c.targetBuildingId : null,
+        vehicles,
+        agentCategory: 'pedestrian' as const,
+        agentHeightM: c.age <= 13 ? WORLD_SCALE.childAvgHeightM : WORLD_SCALE.adultAvgHeightM,
       };
       const lookX = c.x + dirX * 0.2;
       const lookZ = c.z + dirZ * 0.2;
@@ -788,7 +1003,23 @@ export function stepCitizenBehaviorAndMotion(
       const candX = Math.min(GRID_SIZE - 0.55, Math.max(0.55, c.x + steerX * step));
       const candZ = Math.min(GRID_SIZE - 0.55, Math.max(0.55, c.z + steerZ * step));
 
-      // Continuous swept-segment capsule check: NEVER allow entering solid obstacles or non-door walls
+      const minPedSep = PEDESTRIAN_RADIUS * 1.45;
+      const wouldOverlapPedestrian = (nx: number, nz: number): boolean => {
+        for (let oi = 0; oi < allCitizens.length; oi++) {
+          const o = allCitizens[oi];
+          if (o.id === c.id || o.insideBuildingId || o.benchPhase) continue;
+          const nextD = Math.hypot(nx - o.x, nz - o.z);
+          if (nextD < minPedSep) {
+            const curD = Math.hypot(c.x - o.x, c.z - o.z);
+            if (curD >= minPedSep || nextD <= curD + 1e-4) {
+              return true;
+            }
+          }
+        }
+        return false;
+      };
+
+      // Continuous swept-segment capsule check: NEVER allow entering solid obstacles, non-door walls, or another pedestrian
       const swept = sweepSegmentCapsule(
         registry,
         tiles,
@@ -799,12 +1030,13 @@ export function stepCitizenBehaviorAndMotion(
         PEDESTRIAN_RADIUS,
         collisionOpts,
       );
+      const pedBlocked = !swept.hit && wouldOverlapPedestrian(candX, candZ);
 
       let finalX = candX;
       let finalZ = candZ;
       let moved = true;
 
-      if (swept.hit) {
+      if (swept.hit || pedBlocked) {
         const tryAngles = [0.55, -0.55, 1.05, -1.05];
         let foundSlide = false;
         const baseAngle = Math.atan2(dirZ, dirX);
@@ -823,7 +1055,7 @@ export function stepCitizenBehaviorAndMotion(
             PEDESTRIAN_RADIUS,
             collisionOpts,
           );
-          if (!altSwept.hit) {
+          if (!altSwept.hit && !wouldOverlapPedestrian(altX, altZ)) {
             finalX = altX;
             finalZ = altZ;
             foundSlide = true;
@@ -840,14 +1072,16 @@ export function stepCitizenBehaviorAndMotion(
           c.animState = 'Wait';
           c.blockedTicks = (c.blockedTicks ?? 0) + 1;
           c.lastCollisionAt = Date.now();
-          c.blockedReason = swept.reason ?? 'Obstáculo à frente';
-          recordCollisionEvent(
-            registry,
-            swept.safeX,
-            swept.safeZ,
-            swept.hitObjectId ?? 'obstacle',
-            c.blockedReason,
-          );
+          c.blockedReason = pedBlocked ? 'Passagem ocupada por pedestre' : (swept.reason ?? 'Obstáculo à frente');
+          if (!pedBlocked) {
+            recordCollisionEvent(
+              registry,
+              swept.safeX,
+              swept.safeZ,
+              swept.hitObjectId ?? 'obstacle',
+              c.blockedReason,
+            );
+          }
 
           if ((c.blockedTicks ?? 0) >= 4) {
             c.path = [];

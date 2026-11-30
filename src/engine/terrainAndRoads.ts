@@ -5,10 +5,18 @@ import {
   ThematicMapMode,
   TileData,
   BUILDING_CATALOG,
+  Household,
+  CitizenAgent,
 } from '../types/game';
 import { WORLD_SCALE } from '../simulation/worldScale';
+import { resolveBusShelterSide } from '../simulation/navigation/obstacleSystem';
 import { ProceduralTextureSet } from './proceduralTextures';
 import { BuildingMaterialLibrary } from './buildingModels';
+
+export interface ThematicOverlayContext {
+  households?: Household[];
+  citizens?: CitizenAgent[];
+}
 
 export function tileToWorld(tx: number, tz: number): [number, number] {
   return [
@@ -112,6 +120,7 @@ export interface ContinuousTerrainRig {
     tiles: TileData[],
     mode: ThematicMapMode,
     showGridLines: boolean,
+    overlayContext?: ThematicOverlayContext,
   ) => void;
   dispose: () => void;
 }
@@ -132,10 +141,25 @@ function createGridCellTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+interface TileOverlayAggregate {
+  householdCount: number;
+  avgVulnerability: number;
+  avgIncome: number;
+  avgFoodSecurity: number;
+  waitingAssistCount: number;
+  assistedCount: number;
+  evictionRiskCount: number;
+  arrearsCount: number;
+  residentsCount: number;
+  assistProximity: number;
+  foodProximity: number;
+}
+
 export function getThematicTileColor(
   tile: TileData,
   mode: ThematicMapMode,
   out: THREE.Color,
+  agg?: TileOverlayAggregate,
 ): THREE.Color {
   if (mode === 'normal') {
     if (tile.plannedDistrict) return out.setHex(0x38bdf8);
@@ -182,6 +206,73 @@ export function getThematicTileColor(
   if (mode === 'coverage') {
     const ok = tile.hasPower && tile.hasWater ? 1 : tile.hasPower || tile.hasWater ? 0.5 : 0;
     return ok === 1 ? out.setHex(0x0ea5e9) : ok === 0.5 ? out.setHex(0xf59e0b) : out.setHex(0xef4444);
+  }
+  if (mode === 'vulnerability') {
+    if (tile.conflict) return out.setHex(0xdc2626);
+    if (agg && agg.householdCount > 0) {
+      t = Math.min(1, Math.max(0, 1 - agg.avgVulnerability / 100));
+      return out.setHSL(0.34 * t, 0.76, 0.45);
+    }
+    const infraScore = (tile.hasPower ? 0.3 : 0) + (tile.hasWater ? 0.3 : 0) + (tile.safetyCoverage / 100) * 0.4;
+    return out.setHSL(0.34 * Math.min(1, Math.max(0, infraScore)), 0.55, 0.44);
+  }
+  if (mode === 'income') {
+    if (agg && agg.householdCount > 0) {
+      t = Math.min(1, Math.max(0, agg.avgIncome / 9500));
+      return out.setHSL(0.35 * t, 0.74, 0.44);
+    }
+    if (tile.building && BUILDING_CATALOG[tile.building.type].jobsProvided > 0) {
+      return out.setHex(0x2563eb);
+    }
+    t = Math.min(1, Math.max(0, (tile.landValue - 15000) / 95000));
+    return out.setHSL(0.34 * t, 0.5, 0.42);
+  }
+  if (mode === 'foodSecurity') {
+    if (agg && agg.householdCount > 0) {
+      t = Math.min(1, Math.max(0, agg.avgFoodSecurity / 100));
+      return out.setHSL(0.35 * t, 0.78, 0.45);
+    }
+    t = agg ? Math.min(1, Math.max(0, agg.foodProximity)) : 0.35;
+    return out.setHSL(0.35 * t, 0.65, 0.44);
+  }
+  if (mode === 'assistanceAccess') {
+    if (
+      tile.building &&
+      (tile.building.type === 'centro_assistencia' ||
+        tile.building.type === 'abrigo_municipal' ||
+        tile.building.type === 'restaurante_popular' ||
+        tile.building.type === 'centro_qualificacao' ||
+        tile.building.type === 'prefeitura')
+    ) {
+      return out.setHex(0x0284c7);
+    }
+    if (agg && agg.waitingAssistCount > 0) return out.setHex(0xef4444);
+    if (agg && agg.assistedCount > 0) return out.setHex(0x22c55e);
+    t = agg ? Math.min(1, Math.max(0, agg.assistProximity)) : 0.25;
+    return out.setHSL(0.55 * t, 0.68, 0.45);
+  }
+  if (mode === 'housingPressure') {
+    if (tile.conflict) return out.setHex(0xdc2626);
+    if (tile.building?.type === 'abrigo_municipal') return out.setHex(0x0ea5e9);
+    if (tile.building?.type === 'conjunto_habitacional') return out.setHex(0x10b981);
+    if (agg && agg.householdCount > 0) {
+      const cap = tile.building ? BUILDING_CATALOG[tile.building.type].housingCapacity * tile.building.level : 0;
+      const crowd = cap > 0 ? agg.residentsCount / cap : 0;
+      const stress = Math.min(
+        1,
+        (agg.evictionRiskCount > 0 ? 0.5 : 0) + (agg.arrearsCount > 0 ? 0.3 : 0) + Math.max(0, crowd - 0.85),
+      );
+      return out.setHSL(0.34 * (1 - stress), 0.78, 0.46);
+    }
+    return tile.zone === 'residential' ? out.setHex(0x64748b) : out.setHex(0x475569);
+  }
+  if (mode === 'buildingConservation') {
+    if (!tile.building) return out.setHex(0x475569);
+    const cond = tile.building.condition ?? 90;
+    if (cond < 15 || tile.building.conservationState === 'abandonado') return out.setHex(0x7f1d1d);
+    if (cond < 35 || tile.building.conservationState === 'precario') return out.setHex(0xef4444);
+    if (cond < 65 || tile.building.conservationState === 'desgastado') return out.setHex(0xf59e0b);
+    return out.setHex(0x22c55e);
   }
   return out.setHex(0x5a8e4b);
 }
@@ -338,14 +429,109 @@ export function createContinuousTerrain(
     tiles: TileData[],
     mode: ThematicMapMode,
     showGridLines: boolean,
+    overlayContext?: ThematicOverlayContext,
   ) => {
     const shouldShow = mode !== 'normal' || showGridLines;
     gridOverlayInst.visible = shouldShow;
     if (!shouldShow) return;
 
+    const needsContext =
+      mode === 'vulnerability' ||
+      mode === 'income' ||
+      mode === 'foodSecurity' ||
+      mode === 'assistanceAccess' ||
+      mode === 'housingPressure';
+    const aggMap = needsContext ? new Map<string, TileOverlayAggregate>() : null;
+
+    if (aggMap) {
+      const getAgg = (key: string): TileOverlayAggregate => {
+        let e = aggMap.get(key);
+        if (!e) {
+          e = {
+            householdCount: 0,
+            avgVulnerability: 0,
+            avgIncome: 0,
+            avgFoodSecurity: 0,
+            waitingAssistCount: 0,
+            assistedCount: 0,
+            evictionRiskCount: 0,
+            arrearsCount: 0,
+            residentsCount: 0,
+            assistProximity: 0,
+            foodProximity: 0,
+          };
+          aggMap.set(key, e);
+        }
+        return e;
+      };
+
+      for (const hh of overlayContext?.households ?? []) {
+        if (!hh.homeTileKey) continue;
+        const a = getAgg(hh.homeTileKey);
+        a.householdCount += 1;
+        a.avgVulnerability += hh.vulnerabilityScore ?? 20;
+        a.avgIncome += hh.totalIncome ?? 0;
+        a.avgFoodSecurity += hh.foodSecurityScore ?? 75;
+        if (hh.waitingForAssistance) a.waitingAssistCount += 1;
+        if ((hh.socialBenefits ?? 0) > 0) a.assistedCount += 1;
+        if (hh.evictionRisk) a.evictionRiskCount += 1;
+        if ((hh.arrears ?? 0) > 0 || (hh.arrearsMonths ?? 0) > 0) a.arrearsCount += 1;
+        a.residentsCount += hh.memberIds.length;
+      }
+      for (const a of aggMap.values()) {
+        if (a.householdCount > 0) {
+          a.avgVulnerability /= a.householdCount;
+          a.avgIncome /= a.householdCount;
+          a.avgFoodSecurity /= a.householdCount;
+        }
+      }
+
+      if (mode === 'assistanceAccess' || mode === 'foodSecurity') {
+        const assistAnchors: TileData[] = [];
+        const foodAnchors: TileData[] = [];
+        for (let ti = 0; ti < tiles.length; ti++) {
+          const b = tiles[ti].building;
+          if (!b || (b.constructionStage && b.constructionStage !== 'operational')) continue;
+          if (
+            b.type === 'centro_assistencia' ||
+            b.type === 'abrigo_municipal' ||
+            b.type === 'restaurante_popular' ||
+            b.type === 'centro_qualificacao' ||
+            b.type === 'prefeitura'
+          ) {
+            assistAnchors.push(tiles[ti]);
+          }
+          if (
+            b.type === 'mercado' ||
+            b.type === 'padaria' ||
+            b.type === 'restaurante' ||
+            b.type === 'restaurante_popular' ||
+            b.type === 'shopping'
+          ) {
+            foodAnchors.push(tiles[ti]);
+          }
+        }
+        for (let ti = 0; ti < tiles.length; ti++) {
+          const tile = tiles[ti];
+          const key = `${tile.x},${tile.z}`;
+          const a = getAgg(key);
+          for (const anc of assistAnchors) {
+            const d = Math.hypot(tile.x - anc.x, tile.z - anc.z);
+            a.assistProximity = Math.max(a.assistProximity, Math.max(0, 1 - d / 10));
+          }
+          for (const anc of foodAnchors) {
+            const d = Math.hypot(tile.x - anc.x, tile.z - anc.z);
+            a.foodProximity = Math.max(a.foodProximity, Math.max(0, 1 - d / 9));
+          }
+        }
+      }
+    }
+
     overlayMat.opacity = mode !== 'normal' ? 0.64 : 0.28;
     for (let i = 0; i < tiles.length; i++) {
-      getThematicTileColor(tiles[i], mode, tmpColor);
+      const tile = tiles[i];
+      const agg = aggMap?.get(`${tile.x},${tile.z}`);
+      getThematicTileColor(tile, mode, tmpColor, agg);
       gridOverlayInst.setColorAt(i, tmpColor);
     }
     if (gridOverlayInst.instanceColor) {
@@ -384,6 +570,11 @@ const _box1 = new THREE.BoxGeometry(1, 1, 1);
 const _cyl1 = new THREE.CylinderGeometry(1, 1, 1, 8);
 const _plane1 = new THREE.PlaneGeometry(1, 1);
 
+export interface RoadLampGeoms {
+  poleGeo: THREE.BufferGeometry;
+  bulbGeo: THREE.BufferGeometry;
+}
+
 /**
  * Builds connected seamless asphalt segments, curbs, sidewalks, crosswalks,
  * streetlights, traffic lights, storm drains, and avenue bus stops.
@@ -394,6 +585,7 @@ export function buildConnectedRoadNetwork(
   textures: ProceduralTextureSet,
   mats: BuildingMaterialLibrary,
   transitBudget: number,
+  lampGeoms?: RoadLampGeoms | null,
 ): RoadNetworkBuildResult {
   while (targetGroup.children.length > 0) {
     targetGroup.remove(targetGroup.children[0]);
@@ -586,12 +778,15 @@ export function buildConnectedRoadNetwork(
         });
       }
       if (isAve && ((tile.x * 3 + tile.z) % 5 === 0 || tile.busStop)) {
-        busStopCoords.push({
-          wx: wx - roadW / 2 - busGap,
-          wy: baseY + 0.05,
-          wz,
-          rotY: Math.PI / 2,
-        });
+        const side = resolveBusShelterSide(tiles, tile, 'NS');
+        if (side !== 0) {
+          busStopCoords.push({
+            wx: wx + side * (roadW / 2 + busGap),
+            wy: baseY + 0.05,
+            wz,
+            rotY: side === -1 ? Math.PI / 2 : -Math.PI / 2,
+          });
+        }
       }
     } else if (isStraightEW) {
       if (isAve) {
@@ -614,12 +809,15 @@ export function buildConnectedRoadNetwork(
         });
       }
       if (isAve && ((tile.x + tile.z * 3) % 5 === 0 || tile.busStop)) {
-        busStopCoords.push({
-          wx,
-          wy: baseY + 0.05,
-          wz: wz + roadW / 2 + busGap,
-          rotY: Math.PI,
-        });
+        const side = resolveBusShelterSide(tiles, tile, 'EW');
+        if (side !== 0) {
+          busStopCoords.push({
+            wx,
+            wy: baseY + 0.05,
+            wz: wz + side * (roadW / 2 + busGap),
+            rotY: side === 1 ? Math.PI : 0,
+          });
+        }
       }
     } else if (degree >= 3) {
       // Crosswalks (faixas de pedestres) at 3-way & 4-way intersections
@@ -689,40 +887,59 @@ export function buildConnectedRoadNetwork(
   addInstancedBoxes(whiteMatrices, whitePaintMat, false, false);
   addInstancedBoxes(medianMatrices, medianGrassMat, true, false);
 
-  // Instanced Streetlights (Pole + Arm + Emissive Lamp Head)
+  // Instanced Streetlights (GLB fluted gooseneck lamp when loaded, procedural fallback otherwise)
   if (lampPostCoords.length > 0) {
-    const poleInst = new THREE.InstancedMesh(_cyl1, poleMat, lampPostCoords.length);
-    const armInst = new THREE.InstancedMesh(_box1, poleMat, lampPostCoords.length);
-    const bulbInst = new THREE.InstancedMesh(_box1, mats.nightGlowMat, lampPostCoords.length);
-    poleInst.castShadow = true;
+    if (lampGeoms) {
+      const poleInst = new THREE.InstancedMesh(lampGeoms.poleGeo, poleMat, lampPostCoords.length);
+      const bulbInst = new THREE.InstancedMesh(lampGeoms.bulbGeo, mats.nightGlowMat, lampPostCoords.length);
+      poleInst.castShadow = true;
+      lampPostCoords.forEach((lp, idx) => {
+        dummy.position.set(lp.wx, lp.wy, lp.wz);
+        dummy.rotation.set(0, lp.rotY, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        poleInst.setMatrixAt(idx, dummy.matrix);
+        bulbInst.setMatrixAt(idx, dummy.matrix);
+      });
+      poleInst.instanceMatrix.needsUpdate = true;
+      bulbInst.instanceMatrix.needsUpdate = true;
+      poleInst.computeBoundingSphere();
+      bulbInst.computeBoundingSphere();
+      targetGroup.add(poleInst, bulbInst);
+    } else {
+      const poleInst = new THREE.InstancedMesh(_cyl1, poleMat, lampPostCoords.length);
+      const armInst = new THREE.InstancedMesh(_box1, poleMat, lampPostCoords.length);
+      const bulbInst = new THREE.InstancedMesh(_box1, mats.nightGlowMat, lampPostCoords.length);
+      poleInst.castShadow = true;
 
-    lampPostCoords.forEach((lp, idx) => {
-      dummy.position.set(lp.wx, lp.wy + 0.38, lp.wz);
-      dummy.rotation.set(0, lp.rotY, 0);
-      dummy.scale.set(0.028, 0.76, 0.028);
-      dummy.updateMatrix();
-      poleInst.setMatrixAt(idx, dummy.matrix);
+      lampPostCoords.forEach((lp, idx) => {
+        dummy.position.set(lp.wx, lp.wy + 0.38, lp.wz);
+        dummy.rotation.set(0, lp.rotY, 0);
+        dummy.scale.set(0.024, 0.76, 0.024);
+        dummy.updateMatrix();
+        poleInst.setMatrixAt(idx, dummy.matrix);
 
-      const armOffX = Math.cos(lp.rotY) * 0.14;
-      const armOffZ = -Math.sin(lp.rotY) * 0.14;
-      dummy.position.set(lp.wx + armOffX, lp.wy + 0.74, lp.wz + armOffZ);
-      dummy.rotation.set(0, lp.rotY, 0);
-      dummy.scale.set(0.28, 0.024, 0.024);
-      dummy.updateMatrix();
-      armInst.setMatrixAt(idx, dummy.matrix);
+        const armOffX = Math.cos(lp.rotY) * 0.09;
+        const armOffZ = -Math.sin(lp.rotY) * 0.09;
+        dummy.position.set(lp.wx + armOffX, lp.wy + 0.745, lp.wz + armOffZ);
+        dummy.rotation.set(0, lp.rotY, 0);
+        dummy.scale.set(0.22, 0.02, 0.024);
+        dummy.updateMatrix();
+        armInst.setMatrixAt(idx, dummy.matrix);
 
-      dummy.position.set(lp.wx + armOffX * 1.8, lp.wy + 0.71, lp.wz + armOffZ * 1.8);
-      dummy.scale.set(0.09, 0.03, 0.06);
-      dummy.updateMatrix();
-      bulbInst.setMatrixAt(idx, dummy.matrix);
-    });
-    poleInst.instanceMatrix.needsUpdate = true;
-    armInst.instanceMatrix.needsUpdate = true;
-    bulbInst.instanceMatrix.needsUpdate = true;
-    poleInst.computeBoundingSphere();
-    armInst.computeBoundingSphere();
-    bulbInst.computeBoundingSphere();
-    targetGroup.add(poleInst, armInst, bulbInst);
+        dummy.position.set(lp.wx + armOffX * 1.6, lp.wy + 0.735, lp.wz + armOffZ * 1.6);
+        dummy.scale.set(0.07, 0.022, 0.045);
+        dummy.updateMatrix();
+        bulbInst.setMatrixAt(idx, dummy.matrix);
+      });
+      poleInst.instanceMatrix.needsUpdate = true;
+      armInst.instanceMatrix.needsUpdate = true;
+      bulbInst.instanceMatrix.needsUpdate = true;
+      poleInst.computeBoundingSphere();
+      armInst.computeBoundingSphere();
+      bulbInst.computeBoundingSphere();
+      targetGroup.add(poleInst, armInst, bulbInst);
+    }
   }
 
   // Instanced Traffic Lights at intersections
