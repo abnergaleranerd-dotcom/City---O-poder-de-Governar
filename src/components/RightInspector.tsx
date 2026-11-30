@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ArrowUpCircle,
   Briefcase,
@@ -10,9 +10,12 @@ import {
   MapPin,
   Move,
   Route,
+  ShieldAlert,
   Trash2,
   User,
   Users,
+  Utensils,
+  Wallet,
   X,
 } from 'lucide-react';
 import {
@@ -21,6 +24,12 @@ import {
   CitizenBehaviorState,
   CitizenPersonality,
   CitizenScheduleProfile,
+  EmploymentStatus,
+  FoodSecurityState,
+  HousingOccupancyMode,
+  SocialProgramId,
+  SocioeconomicClass,
+  VulnerabilityLevel,
   ZoningType,
 } from '../types/game';
 import { useGameStore } from '../store/useGameStore';
@@ -114,6 +123,52 @@ const TERRAIN_LABELS: Record<string, string> = {
   hill: 'Colina Residencial',
 };
 
+const EMPLOYMENT_LABELS: Record<EmploymentStatus, string> = {
+  empregado: 'Empregado(a)',
+  desempregado: 'Desempregado(a)',
+  estudante: 'Estudante',
+  aposentado: 'Aposentado(a)',
+  dependente: 'Dependente',
+};
+
+const OCCUPANCY_LABELS: Record<HousingOccupancyMode, string> = {
+  propria: 'Própria',
+  alugada: 'Alugada',
+  cedida: 'Cedida',
+  financiada: 'Financiada',
+  sem_moradia: 'Sem moradia fixa',
+};
+
+const CLASS_LABELS: Record<SocioeconomicClass, string> = {
+  alta_vulnerabilidade: 'Alta Vulnerabilidade',
+  baixa_renda: 'Baixa Renda',
+  classe_media_baixa: 'Classe Média Baixa',
+  classe_media: 'Classe Média',
+  classe_alta: 'Classe Alta',
+};
+
+const FOOD_STATE_LABELS: Record<FoodSecurityState, { label: string; cls: string }> = {
+  segura: { label: 'Segurança Alimentar', cls: 'bg-[#496B57] text-[#F2F0E8]' },
+  inseguranca_leve: { label: 'Inseg. Alimentar Leve', cls: 'bg-[#D2A97B]/40 text-[#7A5124]' },
+  inseguranca_moderada: { label: 'Inseg. Moderada', cls: 'bg-[#A77642] text-[#F2F0E8]' },
+  inseguranca_grave: { label: 'Inseg. Alimentar Grave', cls: 'bg-[#B43B3B] text-[#F2F0E8]' },
+};
+
+const VULNERABILITY_LABELS: Record<VulnerabilityLevel, { label: string; cls: string }> = {
+  baixa: { label: 'Vuln. Baixa', cls: 'bg-[#496B57]/20 text-[#496B57]' },
+  moderada: { label: 'Vuln. Moderada', cls: 'bg-[#D2A97B]/40 text-[#7A5124]' },
+  alta: { label: 'Vuln. Alta', cls: 'bg-[#A77642] text-[#F2F0E8]' },
+  critica: { label: 'Vuln. Crítica', cls: 'bg-[#B43B3B] text-[#F2F0E8]' },
+};
+
+const PROGRAM_LABELS: Record<SocialProgramId, string> = {
+  auxilio_alimentar: 'Auxílio Alimentar',
+  transferencia_renda: 'Transferência de Renda',
+  auxilio_emergencial: 'Auxílio Emergencial',
+  apoio_habitacional: 'Apoio Habitacional',
+  qualificacao_profissional: 'Qualificação Profissional',
+};
+
 function parseTileKey(key: string | null | undefined): { x: number; z: number } | null {
   if (!key) return null;
   const parts = key.split(',').map(Number);
@@ -122,6 +177,7 @@ function parseTileKey(key: string | null | undefined): { x: number; z: number } 
 }
 
 export const RightInspector: React.FC = () => {
+  const [citizenTab, setCitizenTab] = useState<'profile' | 'economy'>('profile');
   const zenMode = useGameStore((s) => s.zenMode);
   const tiles = useGameStore((s) => s.tiles);
   const citizens = useGameStore((s) => s.citizens);
@@ -219,7 +275,33 @@ export const RightInspector: React.FC = () => {
               </button>
             </div>
 
+            <div className="grid grid-cols-2 gap-1 bg-[#E6E2D6] border-b border-[#CBC5B5] p-1.5 shrink-0">
+              <button
+                onClick={() => setCitizenTab('profile')}
+                className={`py-1 px-2 rounded text-[11px] font-semibold transition-colors ${
+                  citizenTab === 'profile'
+                    ? 'bg-[#283B49] text-[#F2F0E8]'
+                    : 'text-[#283B49] hover:bg-[#F2F0E8]'
+                }`}
+              >
+                Perfil & Rotina
+              </button>
+              <button
+                onClick={() => setCitizenTab('economy')}
+                className={`flex items-center justify-center gap-1 py-1 px-2 rounded text-[11px] font-semibold transition-colors ${
+                  citizenTab === 'economy'
+                    ? 'bg-[#283B49] text-[#F2F0E8]'
+                    : 'text-[#283B49] hover:bg-[#F2F0E8]'
+                }`}
+              >
+                <Wallet className="w-3 h-3" />
+                <span>Economia Familiar</span>
+              </button>
+            </div>
+
             <div className="p-3.5 overflow-y-auto hud-scroll space-y-3 text-xs">
+              {citizenTab === 'profile' ? (
+                <>
               <div className="bg-[#E6E2D6] border border-[#CBC5B5] rounded p-2.5 italic">
                 &ldquo;{citizen.thought}&rdquo;
               </div>
@@ -339,6 +421,24 @@ export const RightInspector: React.FC = () => {
                     <span>No interior de edifício</span>
                   </div>
                 )}
+                {citizen.unmetDemandCategory && (
+                  <div className="flex justify-between text-[11px] text-[#B43B3B] font-semibold">
+                    <span>Demanda sem cobertura:</span>
+                    <span>
+                      {citizen.unmetDemandCategory === 'health'
+                        ? 'Saúde / Posto Médico'
+                        : citizen.unmetDemandCategory === 'education'
+                        ? 'Escola / Ensino'
+                        : citizen.unmetDemandCategory === 'food'
+                        ? 'Alimentação / Comércio'
+                        : citizen.unmetDemandCategory === 'work'
+                        ? 'Vaga de Emprego'
+                        : citizen.unmetDemandCategory === 'housing'
+                        ? 'Moradia'
+                        : 'Praça ou Parque'}
+                    </span>
+                  </div>
+                )}
               </div>
 
               <div className="space-y-2 bg-[#E6E2D6] border border-[#CBC5B5] rounded p-2.5">
@@ -406,15 +506,269 @@ export const RightInspector: React.FC = () => {
                 </div>
               )}
 
-              {citizen.history && citizen.history.length > 0 && (
-                <div className="bg-[#E6E2D6] border border-[#CBC5B5] rounded p-2.5 space-y-1">
+              {((citizen.lifeEvents && citizen.lifeEvents.length > 0) ||
+                (citizen.history && citizen.history.length > 0)) && (
+                <div className="bg-[#E6E2D6] border border-[#CBC5B5] rounded p-2.5 space-y-1.5">
                   <div className="font-semibold">Histórico Pessoal</div>
-                  <ul className="space-y-1 text-[11px] text-[#536877]">
-                    {citizen.history.slice(-4).reverse().map((entry, idx) => (
-                      <li key={idx} className="leading-snug">• {entry}</li>
-                    ))}
-                  </ul>
+                  {citizen.lifeEvents && citizen.lifeEvents.length > 0 ? (
+                    <ul className="space-y-1.5 text-[11px]">
+                      {citizen.lifeEvents
+                        .slice(-6)
+                        .reverse()
+                        .map((ev, idx) => {
+                          const catLabels: Record<string, string> = {
+                            moradia: 'Moradia',
+                            trabalho: 'Trabalho',
+                            saude: 'Saúde',
+                            educacao: 'Educação',
+                            social: 'Social',
+                            cidade: 'Cidade',
+                            economia: 'Economia',
+                          };
+                          return (
+                            <li
+                              key={`${ev.year}-${ev.day}-${idx}`}
+                              className="bg-[#F2F0E8] border border-[#D4CFC2] rounded px-2 py-1 space-y-0.5"
+                            >
+                              <div className="flex items-center justify-between text-[10px] text-[#536877]">
+                                <span className="font-mono-num font-semibold text-[#283B49]">
+                                  {ev.month
+                                    ? `Ano ${ev.year} • Mês ${ev.month} • Dia ${ev.day}`
+                                    : `Ano ${ev.year} • Dia ${ev.day}`}
+                                </span>
+                                <span className="px-1.5 py-0.2 rounded bg-[#E6E2D6] text-[#496B57] font-semibold">
+                                  {catLabels[ev.category] ?? ev.category}
+                                </span>
+                              </div>
+                              <div className="text-[#283B49] leading-snug">{ev.text}</div>
+                            </li>
+                          );
+                        })}
+                    </ul>
+                  ) : (
+                    <ul className="space-y-1 text-[11px] text-[#536877]">
+                      {citizen.history!.slice(-5).reverse().map((entry, idx) => (
+                        <li key={idx} className="leading-snug">
+                          • {entry}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                 </div>
+              )}
+                </>
+              ) : (
+                <>
+                  {/* Status Badges */}
+                  <div className="flex flex-wrap gap-1.5">
+                    <span
+                      className={`px-2 py-0.5 rounded text-[10px] font-semibold flex items-center gap-1 ${
+                        FOOD_STATE_LABELS[citizen.foodSecurityState ?? 'segura'].cls
+                      }`}
+                    >
+                      <Utensils className="w-2.5 h-2.5" />
+                      {FOOD_STATE_LABELS[citizen.foodSecurityState ?? 'segura'].label} ({Math.round(citizen.foodSecurityScore ?? 80)})
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded text-[10px] font-semibold flex items-center gap-1 ${
+                        VULNERABILITY_LABELS[citizen.vulnerabilityLevel ?? 'baixa'].cls
+                      }`}
+                    >
+                      <ShieldAlert className="w-2.5 h-2.5" />
+                      {VULNERABILITY_LABELS[citizen.vulnerabilityLevel ?? 'baixa'].label} ({Math.round(citizen.vulnerabilityScore ?? 15)})
+                    </span>
+                  </div>
+
+                  {/* Individual Breakdown */}
+                  <div className="bg-[#E6E2D6] border border-[#CBC5B5] rounded p-2.5 space-y-1 text-[11px]">
+                    <div className="font-semibold text-[#283B49] mb-1">Finanças Individuais</div>
+                    <div className="flex justify-between">
+                      <span className="text-[#536877]">Situação laboral:</span>
+                      <span className="font-semibold">
+                        {EMPLOYMENT_LABELS[citizen.employmentStatus ?? (citizen.employedAtId ? 'empregado' : 'desempregado')]}
+                        {(citizen.unemploymentMonths ?? 0) > 0 ? ` (${citizen.unemploymentMonths}m)` : ''}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[#536877]">Salário mensal:</span>
+                      <span className="font-mono-num font-semibold text-[#496B57]">
+                        R$ {(citizen.salary ?? citizen.income ?? 0).toLocaleString('pt-BR')}
+                      </span>
+                    </div>
+                    {(citizen.pensionIncome ?? 0) > 0 && (
+                      <div className="flex justify-between">
+                        <span className="text-[#536877]">Previdência / Aposentadoria:</span>
+                        <span className="font-mono-num font-semibold text-[#3B6D8C]">
+                          R$ {(citizen.pensionIncome ?? 0).toLocaleString('pt-BR')}
+                        </span>
+                      </div>
+                    )}
+                    <div className="flex justify-between">
+                      <span className="text-[#536877]">Benefícios recebidos:</span>
+                      <span className="font-mono-num font-semibold text-[#3B6D8C]">
+                        R$ {(citizen.benefitsReceived ?? 0).toLocaleString('pt-BR')}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[#536877]">Despesas individuais:</span>
+                      <span className="font-mono-num">
+                        R$ {(citizen.monthlyExpenses ?? 0).toLocaleString('pt-BR')}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[#536877]">Reserva / Patrimônio:</span>
+                      <span className="font-mono-num font-semibold">
+                        R$ {Math.round(citizen.balance ?? 0).toLocaleString('pt-BR')} / R$ {Math.round(citizen.patrimony ?? 0).toLocaleString('pt-BR')}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[#536877]">Atrasos / Dívida pessoal:</span>
+                      <span className={`font-mono-num font-semibold ${((citizen.debt ?? 0) + (citizen.arrears ?? 0)) > 0 ? 'text-[#B43B3B]' : 'text-[#496B57]'}`}>
+                        R$ {Math.round(citizen.arrears ?? 0).toLocaleString('pt-BR')} / R$ {Math.round(citizen.debt ?? 0).toLocaleString('pt-BR')}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[#536877]">Poder de compra / Consumo:</span>
+                      <span className="font-mono-num">
+                        {Math.round(citizen.purchasingPower ?? 50)}% / {Math.round(citizen.consumptionCapacity ?? 50)}%
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Consolidated Household Unit */}
+                  {citizenHousehold ? (
+                    <div className="bg-[#E6E2D6] border border-[#CBC5B5] rounded p-2.5 space-y-1 text-[11px]">
+                      <div className="flex items-center justify-between mb-1">
+                        <span className="font-semibold text-[#283B49] flex items-center gap-1">
+                          <Users className="w-3.5 h-3.5 text-[#A77642]" />
+                          Família {citizenHousehold.surname} ({citizenHousehold.memberIds.length})
+                        </span>
+                        <span className="text-[10px] font-semibold text-[#3B6D8C]">
+                          {CLASS_LABELS[citizenHousehold.socioeconomicClass ?? 'classe_media_baixa']}
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-[#536877]">Moradia:</span>
+                        <span className="font-medium">
+                          {OCCUPANCY_LABELS[citizenHousehold.occupancyMode ?? (citizenHousehold.homeTileKey ? 'alugada' : 'sem_moradia')]}
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-[#536877]">Renda + Benefícios:</span>
+                        <span className="font-mono-num font-semibold text-[#496B57]">
+                          R$ {Math.round(citizenHousehold.totalIncome ?? 0).toLocaleString('pt-BR')}
+                          {(citizenHousehold.socialBenefits ?? 0) > 0
+                            ? ` + R$ ${Math.round(citizenHousehold.socialBenefits ?? 0).toLocaleString('pt-BR')}`
+                            : ''}
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-[#536877]">Reservas familiares:</span>
+                        <span className="font-mono-num font-semibold">
+                          R$ {Math.round(citizenHousehold.reserves ?? 0).toLocaleString('pt-BR')}
+                        </span>
+                      </div>
+
+                      <div className="pt-1 mt-1 border-t border-[#D4CFC2] space-y-0.5 text-[10px]">
+                        <div className="font-semibold text-[#536877]">Orçamento Mensal da Família</div>
+                        <div className="flex justify-between">
+                          <span>Habitação / Aluguel:</span>
+                          <span className="font-mono-num">R$ {Math.round(citizenHousehold.housingCost ?? citizenHousehold.monthlyRent ?? 0).toLocaleString('pt-BR')}</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span>Alimentação:</span>
+                          <span className="font-mono-num">R$ {Math.round(citizenHousehold.foodExpense ?? 0).toLocaleString('pt-BR')}</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span>Energia, Água, Transp., Saúde/Educ.:</span>
+                          <span className="font-mono-num">
+                            R$ {Math.round(
+                              (citizenHousehold.energyAndWaterExpense ?? 0) +
+                                (citizenHousehold.transportExpense ?? 0) +
+                                (citizenHousehold.healthExpense ?? 0) +
+                                (citizenHousehold.educationExpense ?? 0)
+                            ).toLocaleString('pt-BR')}
+                          </span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span>Consumo não essencial:</span>
+                          <span className="font-mono-num">R$ {Math.round(citizenHousehold.nonEssentialExpenses ?? 0).toLocaleString('pt-BR')}</span>
+                        </div>
+                        <div className="flex justify-between font-semibold pt-0.5 border-t border-[#D4CFC2]">
+                          <span>Saldo mensal:</span>
+                          <span className={`font-mono-num ${(citizenHousehold.monthlyBalance ?? 0) >= 0 ? 'text-[#496B57]' : 'text-[#B43B3B]'}`}>
+                            {(citizenHousehold.monthlyBalance ?? 0) >= 0 ? '+' : ''}R$ {Math.round(citizenHousehold.monthlyBalance ?? 0).toLocaleString('pt-BR')}
+                          </span>
+                        </div>
+                        {((citizenHousehold.unmetExpenses ?? 0) > 0 || (citizenHousehold.arrears ?? 0) > 0 || (citizenHousehold.debt ?? 0) > 0) && (
+                          <div className="flex justify-between text-[#B43B3B] font-semibold">
+                            <span>Pendências / Atrasos / Dívida:</span>
+                            <span className="font-mono-num">
+                              R$ {Math.round(citizenHousehold.unmetExpenses ?? 0).toLocaleString('pt-BR')} · R$ {Math.round(citizenHousehold.arrears ?? 0).toLocaleString('pt-BR')} · R$ {Math.round(citizenHousehold.debt ?? 0).toLocaleString('pt-BR')}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+
+                      {((citizenHousehold.assistanceProgramIds && citizenHousehold.assistanceProgramIds.length > 0) || citizenHousehold.waitingForAssistance) && (
+                        <div className="pt-1 mt-1 border-t border-[#D4CFC2] space-y-1">
+                          <div className="text-[10px] font-semibold text-[#3B6D8C]">Rede de Proteção Social</div>
+                          <div className="flex flex-wrap gap-1">
+                            {(citizenHousehold.assistanceProgramIds ?? []).map((pid) => (
+                              <span key={pid} className="px-1.5 py-0.5 rounded bg-[#496B57]/15 text-[#496B57] text-[10px] font-semibold">
+                                {PROGRAM_LABELS[pid] ?? pid}
+                              </span>
+                            ))}
+                            {citizenHousehold.waitingForAssistance && (
+                              <span className="px-1.5 py-0.5 rounded bg-[#B43B3B]/15 text-[#B43B3B] text-[10px] font-semibold">
+                                Em fila de assistência
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="bg-[#E6E2D6] border border-[#CBC5B5] rounded p-2.5 text-[11px] text-[#536877]">
+                      Núcleo familiar ainda não consolidado neste ciclo.
+                    </div>
+                  )}
+
+                  {/* Financial History */}
+                  <div className="bg-[#E6E2D6] border border-[#CBC5B5] rounded p-2.5 space-y-1.5">
+                    <div className="font-semibold text-[#283B49] text-[11px]">Histórico Financeiro</div>
+                    {citizen.financialHistory && citizen.financialHistory.length > 0 ? (
+                      <ul className="space-y-1 text-[10px]">
+                        {citizen.financialHistory
+                          .slice(-6)
+                          .reverse()
+                          .map((rec, idx) => (
+                            <li
+                              key={`${rec.year}-${rec.month}-${rec.day}-${idx}`}
+                              className="bg-[#F2F0E8] border border-[#D4CFC2] rounded px-2 py-1 space-y-0.5"
+                            >
+                              <div className="flex justify-between font-mono-num text-[#536877]">
+                                <span className="font-semibold text-[#283B49]">
+                                  D{rec.day}/M{rec.month}/A{rec.year}
+                                </span>
+                                <span>
+                                  Rec. R${Math.round(rec.income + rec.benefits).toLocaleString('pt-BR')} · Desp. R${Math.round(rec.expenses).toLocaleString('pt-BR')}
+                                </span>
+                              </div>
+                              <div className="flex justify-between text-[#283B49]">
+                                <span className="truncate pr-2">{rec.event}</span>
+                                <span className="font-mono-num shrink-0">Res. R${Math.round(rec.balance).toLocaleString('pt-BR')}</span>
+                              </div>
+                            </li>
+                          ))}
+                      </ul>
+                    ) : (
+                      <p className="text-[11px] text-[#536877]">
+                        Os registros financeiros serão gravados a cada fechamento mensal.
+                      </p>
+                    )}
+                  </div>
+                </>
               )}
             </div>
           </>

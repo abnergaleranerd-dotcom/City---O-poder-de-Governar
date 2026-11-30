@@ -149,3 +149,40 @@ export function computeBuildingAccess(tiles: TileData[], tile: TileData): Buildi
     adjacentRoadTile: adjRoad,
   };
 }
+
+function hasBuildingDoorFacingTile(
+  tiles: TileData[],
+  bx: number,
+  bz: number,
+  roadX: number,
+  roadZ: number,
+): boolean {
+  const nb = tileAt(tiles, bx, bz);
+  if (!nb || !nb.building || !isBuildingSolidObstacle(nb)) return false;
+  const rot = ((nb.building.rotation % 4) + 4) % 4;
+  const dir = CARDINAL_DIRS.find((d) => d.rotation === rot) ?? CARDINAL_DIRS[0];
+  return nb.x + dir.dx === roadX && nb.z + dir.dz === roadZ;
+}
+
+/**
+ * Picks an unobstructed sidewalk side (-1 or +1) for an avenue bus shelter,
+ * avoiding direct placement in front of an adjacent building's front doorway.
+ */
+export function resolveBusShelterSide(
+  tiles: TileData[],
+  tile: TileData,
+  axis: 'NS' | 'EW',
+): -1 | 1 | 0 {
+  if (axis === 'NS') {
+    const westBlocked = hasBuildingDoorFacingTile(tiles, tile.x - 1, tile.z, tile.x, tile.z);
+    if (!westBlocked) return -1;
+    const eastBlocked = hasBuildingDoorFacingTile(tiles, tile.x + 1, tile.z, tile.x, tile.z);
+    if (!eastBlocked) return 1;
+    return tile.busStop ? -1 : 0;
+  }
+  const southBlocked = hasBuildingDoorFacingTile(tiles, tile.x, tile.z + 1, tile.x, tile.z);
+  if (!southBlocked) return 1;
+  const northBlocked = hasBuildingDoorFacingTile(tiles, tile.x, tile.z - 1, tile.x, tile.z);
+  if (!northBlocked) return -1;
+  return tile.busStop ? 1 : 0;
+}

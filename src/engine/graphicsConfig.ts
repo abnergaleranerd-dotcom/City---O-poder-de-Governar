@@ -23,6 +23,8 @@ export interface QualityProfile {
   anisotropyCap: number;
 }
 
+let cachedBrowserCapabilities: GraphicsCapabilities | null = null;
+
 export function detectGraphicsCapabilities(): GraphicsCapabilities {
   if (typeof document === 'undefined' || typeof window === 'undefined') {
     return {
@@ -34,17 +36,22 @@ export function detectGraphicsCapabilities(): GraphicsCapabilities {
     };
   }
 
+  if (cachedBrowserCapabilities) {
+    return cachedBrowserCapabilities;
+  }
+
   try {
     const probeCanvas = document.createElement('canvas');
     const gl = probeCanvas.getContext('webgl2') || probeCanvas.getContext('webgl');
     if (!gl) {
-      return {
+      cachedBrowserCapabilities = {
         isSoftwareGl: true,
         gpuRenderer: 'Unavailable',
         maxTextureSize: 1024,
         devicePixelRatio: 1,
         recommendedQuality: 'low',
       };
+      return cachedBrowserCapabilities;
     }
 
     const ext = gl.getExtension('WEBGL_debug_renderer_info');
@@ -66,21 +73,23 @@ export function detectGraphicsCapabilities(): GraphicsCapabilities {
       recommendedQuality = 'ultra';
     }
 
-    return {
+    cachedBrowserCapabilities = {
       isSoftwareGl,
       gpuRenderer,
       maxTextureSize,
       devicePixelRatio: dpr,
       recommendedQuality,
     };
+    return cachedBrowserCapabilities;
   } catch {
-    return {
+    cachedBrowserCapabilities = {
       isSoftwareGl: true,
       gpuRenderer: 'Fallback',
       maxTextureSize: 1024,
       devicePixelRatio: 1,
       recommendedQuality: 'low',
     };
+    return cachedBrowserCapabilities;
   }
 }
 

@@ -7,14 +7,28 @@ import {
   TileData,
   TrafficSignalNode,
 } from '../types/game';
-import { getTilePadElevation, tileToWorld, worldToTile } from './terrainAndRoads';
+import {
+  getTilePadElevation,
+  groundHeightAt,
+  tileToWorld,
+  worldToTile,
+} from './terrainAndRoads';
 import { getSignalAspectForDirection } from '../simulation/traffic/trafficSignals';
-import { WORLD_SCALE, getCitizenHeightWorld } from '../simulation/worldScale';
+import { WORLD_SCALE, getCitizenHeightWorld, metersToTile } from '../simulation/worldScale';
+import { getVehicleRenderKind } from '../simulation/navigation/spatialSafety';
+import {
+  CityAssetManager,
+  LOCAL_ASSET_MANIFEST,
+  LoadedGltfAsset,
+  cloneGltfAsset,
+} from './assetLoader';
 
 export type VehicleKind =
   | 'hatch'
   | 'sedan'
   | 'suv'
+  | 'pickup'
+  | 'van'
   | 'moto'
   | 'bus'
   | 'truck'
@@ -93,6 +107,30 @@ const VEHICLE_SPECS: Record<VehicleKind, VehicleDimensions> = {
     wheelR: 0.066,
     wheelW: 0.044,
     axleSpread: VS.suv.length * 0.3,
+  },
+  pickup: {
+    bodyW: VS.pickup.width,
+    bodyH: VS.pickup.height * 0.44,
+    bodyL: VS.pickup.length,
+    cabW: VS.pickup.width * 0.86,
+    cabH: VS.pickup.height * 0.34,
+    cabL: VS.pickup.length * 0.38,
+    cabZOffset: VS.pickup.length * 0.14,
+    wheelR: 0.068,
+    wheelW: 0.044,
+    axleSpread: VS.pickup.length * 0.31,
+  },
+  van: {
+    bodyW: VS.van.width,
+    bodyH: VS.van.height * 0.52,
+    bodyL: VS.van.length,
+    cabW: VS.van.width * 0.9,
+    cabH: VS.van.height * 0.28,
+    cabL: VS.van.length * 0.66,
+    cabZOffset: -VS.van.length * 0.04,
+    wheelR: 0.064,
+    wheelW: 0.044,
+    axleSpread: VS.van.length * 0.3,
   },
   moto: {
     bodyW: VS.moto.width,
@@ -183,6 +221,7 @@ export interface TrafficAndCitizenSystem {
     pedestrianDensity: number,
     cameraTarget: THREE.Vector3,
     detailDistance: number,
+    alpha?: number,
   ) => void;
   pickVehicleAt: (wx: number, wz: number) => VehicleEntity | null;
   getVehicleById: (id: string) => VehicleEntity | null;
@@ -197,8 +236,12 @@ interface HumanoidRig {
   citizenId: string;
   leftLegPivot: THREE.Group;
   rightLegPivot: THREE.Group;
+  leftShinPivot: THREE.Group;
+  rightShinPivot: THREE.Group;
   leftArmPivot: THREE.Group;
   rightArmPivot: THREE.Group;
+  leftForeArmPivot: THREE.Group;
+  rightForeArmPivot: THREE.Group;
   headMesh: THREE.Mesh;
   hairMesh: THREE.Mesh;
   bunMesh: THREE.Mesh;
@@ -208,10 +251,91 @@ interface HumanoidRig {
   torsoMesh: THREE.Mesh;
   leftLegMesh: THREE.Mesh;
   rightLegMesh: THREE.Mesh;
+  leftShinMesh: THREE.Mesh;
+  rightShinMesh: THREE.Mesh;
   leftArmMesh: THREE.Mesh;
   rightArmMesh: THREE.Mesh;
+  leftForeArmMesh: THREE.Mesh;
+  rightForeArmMesh: THREE.Mesh;
   hatMat: THREE.MeshStandardMaterial;
   backpackMat: THREE.MeshStandardMaterial;
+}
+
+type CharacterVariantKey = 'adult' | 'elder' | 'youth';
+
+interface GlbCharacterRig {
+  variant: CharacterVariantKey;
+  citizenId: string;
+  group: THREE.Group;
+  mixer: THREE.AnimationMixer;
+  actions: Partial<Record<CitizenAnimState, THREE.AnimationAction>>;
+  activeState: CitizenAnimState;
+  shirtMat?: THREE.MeshStandardMaterial;
+  pantsMat?: THREE.MeshStandardMaterial;
+  skinMat?: THREE.MeshStandardMaterial;
+  hairMat?: THREE.MeshStandardMaterial;
+  shoesMat?: THREE.MeshStandardMaterial;
+}
+
+interface GlbVehicleRig {
+  kind: 'hatch' | 'sedan' | 'bus' | 'truck';
+  group: THREE.Group;
+  bodyMat?: THREE.MeshStandardMaterial;
+}
+
+/**
+ * Builds a normalized [-0.5..0.5]^3 sculpted automotive lower-chassis BufferGeometry
+ * with tapered front hood nose (+Z) and chamfered rocker panels for crisp non-box vehicles.
+ */
+function createSculptedVehicleBodyGeometry(): THREE.BufferGeometry {
+  const geo = new THREE.BoxGeometry(1, 1, 1, 2, 1, 4);
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    let nx = x;
+    let ny = y;
+    // Taper front hood slightly downward/inward at +Z
+    if (z > 0.24 && y > 0.1) {
+      ny -= (z - 0.24) * 0.42;
+      nx *= 0.94;
+    }
+    // Slight inward tumblehome along top edge
+    if (y > 0.1) {
+      nx *= 0.95;
+    }
+    // Subtle bumper tuck at extreme front/rear
+    if (Math.abs(z) > 0.45 && y < -0.1) {
+      ny += 0.12;
+    }
+    pos.setXYZ(i, nx, ny, z);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Builds a normalized [-0.5..0.5]^3 sloped-windshield cabin BufferGeometry.
+ */
+function createSlopedCabinGeometry(): THREE.BufferGeometry {
+  const geo = new THREE.BoxGeometry(1, 1, 1, 1, 1, 2);
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    let nx = x;
+    let nz = z;
+    if (y > 0.1) {
+      nx *= 0.86;
+      if (z > 0.2) nz *= 0.72;
+      if (z < -0.2) nz *= 0.78;
+    }
+    pos.setXYZ(i, nx, y, nz);
+  }
+  geo.computeVertexNormals();
+  return geo;
 }
 
 function hashStr(s: string): number {
@@ -223,12 +347,20 @@ function hashStr(s: string): number {
   return h >>> 0;
 }
 
+function lerpAngle(a: number, b: number, t: number): number {
+  let diff = ((b - a + Math.PI) % (Math.PI * 2)) - Math.PI;
+  if (diff < -Math.PI) diff += Math.PI * 2;
+  return a + diff * t;
+}
+
 function buildHumanoidAnimationClips(): Record<CitizenAnimState, THREE.AnimationClip> {
   const times3 = [0, 0.25, 0.5, 0.75, 1.0];
   const makeCycle = (
     name: string,
     legAmp: number,
+    kneeSwing: number,
     armAmp: number,
+    elbowBend: number,
     bobAmp: number,
     armBias = 0,
     legBias = 0,
@@ -236,31 +368,59 @@ function buildHumanoidAnimationClips(): Record<CitizenAnimState, THREE.Animation
   ) => {
     const lLeg = new THREE.NumberKeyframeTrack('leftLeg.rotation[x]', times3, [
       legBias,
-      legBias + legAmp,
-      legBias,
       legBias - legAmp,
+      legBias,
+      legBias + legAmp,
       legBias,
     ]);
     const rLeg = new THREE.NumberKeyframeTrack('rightLeg.rotation[x]', times3, [
       legBias,
-      legBias - legAmp,
-      legBias,
       legBias + legAmp,
       legBias,
+      legBias - legAmp,
+      legBias,
+    ]);
+    const lShin = new THREE.NumberKeyframeTrack('leftShin.rotation[x]', times3, [
+      kneeSwing * 0.4,
+      kneeSwing * 0.2,
+      kneeSwing * 0.1,
+      kneeSwing,
+      kneeSwing * 0.4,
+    ]);
+    const rShin = new THREE.NumberKeyframeTrack('rightShin.rotation[x]', times3, [
+      kneeSwing * 0.1,
+      kneeSwing,
+      kneeSwing * 0.4,
+      kneeSwing * 0.2,
+      kneeSwing * 0.1,
     ]);
     const lArm = new THREE.NumberKeyframeTrack('leftArm.rotation[x]', times3, [
       armBias,
-      armBias - armAmp,
-      armBias,
       armBias + armAmp,
+      armBias,
+      armBias - armAmp,
       armBias,
     ]);
     const rArm = new THREE.NumberKeyframeTrack('rightArm.rotation[x]', times3, [
       armBias,
-      armBias + armAmp,
-      armBias,
       armBias - armAmp,
       armBias,
+      armBias + armAmp,
+      armBias,
+    ]);
+    const lFore = new THREE.NumberKeyframeTrack('leftForeArm.rotation[x]', times3, [
+      elbowBend,
+      elbowBend + 0.08,
+      elbowBend,
+      elbowBend - 0.14,
+      elbowBend,
+    ]);
+    const rFore = new THREE.NumberKeyframeTrack('rightForeArm.rotation[x]', times3, [
+      elbowBend,
+      elbowBend - 0.14,
+      elbowBend,
+      elbowBend + 0.08,
+      elbowBend,
     ]);
     const bodyBob = new THREE.NumberKeyframeTrack('bodyRoot.position[y]', times3, [
       bodyBaseY,
@@ -269,49 +429,71 @@ function buildHumanoidAnimationClips(): Record<CitizenAnimState, THREE.Animation
       bodyBaseY + bobAmp,
       bodyBaseY,
     ]);
-    return new THREE.AnimationClip(name, 1.0, [lLeg, rLeg, lArm, rArm, bodyBob]);
+    return new THREE.AnimationClip(name, 1.0, [lLeg, rLeg, lShin, rShin, lArm, rArm, lFore, rFore, bodyBob]);
   };
 
+  const standUpClip = new THREE.AnimationClip('StandUp', 0.65, [
+    new THREE.NumberKeyframeTrack('leftLeg.rotation[x]', [0, 0.25, 0.5, 0.65], [-1.38, -0.82, -0.25, 0]),
+    new THREE.NumberKeyframeTrack('rightLeg.rotation[x]', [0, 0.25, 0.5, 0.65], [-1.38, -0.82, -0.25, 0]),
+    new THREE.NumberKeyframeTrack('leftShin.rotation[x]', [0, 0.25, 0.5, 0.65], [1.35, 0.9, 0.3, 0]),
+    new THREE.NumberKeyframeTrack('rightShin.rotation[x]', [0, 0.25, 0.5, 0.65], [1.35, 0.9, 0.3, 0]),
+    new THREE.NumberKeyframeTrack('leftArm.rotation[x]', [0, 0.25, 0.5, 0.65], [-0.25, -0.45, -0.18, 0]),
+    new THREE.NumberKeyframeTrack('rightArm.rotation[x]', [0, 0.25, 0.5, 0.65], [-0.25, -0.45, -0.18, 0]),
+    new THREE.NumberKeyframeTrack('leftForeArm.rotation[x]', [0, 0.25, 0.5, 0.65], [-0.55, -0.4, -0.2, -0.1]),
+    new THREE.NumberKeyframeTrack('rightForeArm.rotation[x]', [0, 0.25, 0.5, 0.65], [-0.55, -0.4, -0.2, -0.1]),
+    new THREE.NumberKeyframeTrack('bodyRoot.position[y]', [0, 0.25, 0.5, 0.65], [-0.03, -0.015, 0, 0]),
+  ]);
+
+  const sitClip = new THREE.AnimationClip('Sit', 1.0, [
+    new THREE.NumberKeyframeTrack('leftLeg.rotation[x]', times3, [-1.4, -1.38, -1.4, -1.38, -1.4]),
+    new THREE.NumberKeyframeTrack('rightLeg.rotation[x]', times3, [-1.4, -1.38, -1.4, -1.38, -1.4]),
+    new THREE.NumberKeyframeTrack('leftShin.rotation[x]', times3, [1.38, 1.36, 1.38, 1.36, 1.38]),
+    new THREE.NumberKeyframeTrack('rightShin.rotation[x]', times3, [1.38, 1.36, 1.38, 1.36, 1.38]),
+    new THREE.NumberKeyframeTrack('leftArm.rotation[x]', times3, [-0.24, -0.21, -0.24, -0.22, -0.24]),
+    new THREE.NumberKeyframeTrack('rightArm.rotation[x]', times3, [-0.24, -0.22, -0.24, -0.21, -0.24]),
+    new THREE.NumberKeyframeTrack('leftForeArm.rotation[x]', times3, [-0.58, -0.52, -0.58, -0.54, -0.58]),
+    new THREE.NumberKeyframeTrack('rightForeArm.rotation[x]', times3, [-0.58, -0.54, -0.58, -0.52, -0.58]),
+    new THREE.NumberKeyframeTrack('bodyRoot.position[y]', times3, [-0.032, -0.03, -0.032, -0.03, -0.032]),
+  ]);
+
   return {
-    Idle: makeCycle('Idle', 0.015, 0.035, 0.004, 0),
-    Wait: makeCycle('Wait', 0.0, 0.045, 0.003, -0.14),
-    Sit: makeCycle('Sit', 0.0, 0.03, 0.0, -0.35, -1.35, -0.02),
-    WalkSlow: makeCycle('WalkSlow', 0.4, 0.32, 0.012, 0),
-    Walk: makeCycle('Walk', 0.58, 0.48, 0.018, 0),
-    WalkFast: makeCycle('WalkFast', 0.74, 0.65, 0.024, 0),
-    Run: makeCycle('Run', 0.92, 0.85, 0.035, -0.2),
-    Talk: makeCycle('Talk', 0.025, 0.26, 0.005, -0.45),
-    Shop: makeCycle('Shop', 0.03, 0.2, 0.005, -0.3),
-    Work: makeCycle('Work', 0.03, 0.34, 0.007, -0.55),
+    Idle: makeCycle('Idle', 0.012, 0.05, 0.03, -0.14, 0.004, 0),
+    Wait: makeCycle('Wait', 0.0, 0.04, 0.045, -0.24, 0.003, -0.14),
+    Sit: sitClip,
+    StandUp: standUpClip,
+    WalkSlow: makeCycle('WalkSlow', 0.36, 0.42, 0.28, -0.22, 0.01, 0),
+    Walk: makeCycle('Walk', 0.54, 0.64, 0.44, -0.32, 0.015, 0),
+    WalkFast: makeCycle('WalkFast', 0.68, 0.82, 0.58, -0.46, 0.02, 0),
+    Run: makeCycle('Run', 0.86, 1.05, 0.78, -0.88, 0.028, -0.2),
+    Talk: makeCycle('Talk', 0.02, 0.05, 0.24, -0.64, 0.005, -0.36),
+    Shop: makeCycle('Shop', 0.02, 0.05, 0.18, -0.52, 0.005, -0.28),
+    Work: makeCycle('Work', 0.02, 0.05, 0.3, -0.72, 0.006, -0.45),
   };
 }
 
-function mapRoleToVehicleKind(sim: RoadVehicleSim, seed: number): VehicleKind {
-  if (sim.role === 'bus') return 'bus';
-  if (sim.role === 'cargo') return 'truck';
-  if (sim.role === 'ambulance') return 'ambulance';
-  if (sim.role === 'fire') return 'fire';
-  if (sim.role === 'police') return 'police';
-  const r = seed % 5;
-  if (r === 0) return 'suv';
-  if (r === 1) return 'hatch';
-  if (r === 2) return 'moto';
-  return 'sedan';
+function mapRoleToVehicleKind(sim: RoadVehicleSim): VehicleKind {
+  return getVehicleRenderKind(sim);
 }
 
 export function createTrafficAndCitizenSystem(
   scene: THREE.Scene,
   isSoftwareGl: boolean,
+  assetManager?: CityAssetManager,
 ): TrafficAndCitizenSystem {
+  let systemDisposed = false;
   const maxVehicles = 52;
   const maxSignals = 48;
   const maxDetailedCitizens = isSoftwareGl ? 24 : 44;
   const maxFarCitizens = 120;
 
-  // --- 1. Multi-Part Instanced Vehicles + Traffic Signals ---
+  // --- 1. Multi-Part Sculpted Instanced Vehicles + Traffic Signals ---
   const unitBox = new THREE.BoxGeometry(1, 1, 1);
-  const wheelGeo = new THREE.CylinderGeometry(1, 1, 1, 10);
+  const sculptedBodyGeo = createSculptedVehicleBodyGeometry();
+  const slopedCabGeo = createSlopedCabinGeometry();
+  const wheelGeo = new THREE.CylinderGeometry(1, 1, 1, 12);
   wheelGeo.rotateZ(Math.PI / 2);
+  const rimGeo = new THREE.CylinderGeometry(0.56, 0.56, 1.05, 10);
+  rimGeo.rotateZ(Math.PI / 2);
 
   const carPaintMat = new THREE.MeshPhysicalMaterial({
     color: 0xffffff,
@@ -330,6 +512,11 @@ export function createTrafficAndCitizenSystem(
     roughness: 0.88,
     metalness: 0.08,
   });
+  const rimMat = new THREE.MeshStandardMaterial({
+    color: 0xcbd5e1,
+    roughness: 0.28,
+    metalness: 0.78,
+  });
   const headlightMat = new THREE.MeshStandardMaterial({
     color: 0xfef9c3,
     emissive: new THREE.Color(0xfffbeb),
@@ -337,10 +524,10 @@ export function createTrafficAndCitizenSystem(
     roughness: 0.2,
   });
   const taillightMat = new THREE.MeshStandardMaterial({
-    color: 0xdc2626,
+    color: 0xffffff,
     emissive: new THREE.Color(0xef4444),
-    emissiveIntensity: 0.25,
-    roughness: 0.3,
+    emissiveIntensity: 0.35,
+    roughness: 0.28,
   });
   const beaconMat = new THREE.MeshStandardMaterial({
     color: 0x38bdf8,
@@ -359,9 +546,10 @@ export function createTrafficAndCitizenSystem(
     roughness: 0.2,
   });
 
-  const bodyInst = new THREE.InstancedMesh(unitBox, carPaintMat, maxVehicles);
-  const cabInst = new THREE.InstancedMesh(unitBox, cabinGlassMat, maxVehicles);
+  const bodyInst = new THREE.InstancedMesh(sculptedBodyGeo, carPaintMat, maxVehicles);
+  const cabInst = new THREE.InstancedMesh(slopedCabGeo, cabinGlassMat, maxVehicles);
   const wheelInst = new THREE.InstancedMesh(wheelGeo, tireMat, maxVehicles * 4);
+  const rimInst = new THREE.InstancedMesh(rimGeo, rimMat, maxVehicles * 4);
   const headLightInst = new THREE.InstancedMesh(unitBox, headlightMat, maxVehicles * 2);
   const tailLightInst = new THREE.InstancedMesh(unitBox, taillightMat, maxVehicles * 2);
   const beaconInst = new THREE.InstancedMesh(unitBox, beaconMat, maxVehicles);
@@ -374,6 +562,7 @@ export function createTrafficAndCitizenSystem(
     bodyInst,
     cabInst,
     wheelInst,
+    rimInst,
     headLightInst,
     tailLightInst,
     beaconInst,
@@ -386,20 +575,169 @@ export function createTrafficAndCitizenSystem(
 
   const vehicles: VehicleEntity[] = [];
   const vehicleWheelPhase = new Map<string, number>();
+  const vehicleVisY = new Map<string, number>();
+  const vehiclePitch = new Map<string, number>();
+  const citizenVisY = new Map<string, number>();
 
-  // --- 2. Articulated Pooled 3D Humanoids with AnimationMixer ---
+  // --- 2. Optional Loaded GLB Pools for Rigged Citizens & Vehicles ---
+  const glbCharTemplates: Partial<Record<CharacterVariantKey, LoadedGltfAsset>> = {};
+  const glbCharPools: Record<CharacterVariantKey, GlbCharacterRig[]> = {
+    adult: [],
+    elder: [],
+    youth: [],
+  };
+  const glbCharGroup = new THREE.Group();
+  scene.add(glbCharGroup);
+
+  const glbVehTemplates: Partial<Record<'hatch' | 'sedan' | 'bus' | 'truck', LoadedGltfAsset>> = {};
+  const glbVehPools: Record<'hatch' | 'sedan' | 'bus' | 'truck', GlbVehicleRig[]> = {
+    hatch: [],
+    sedan: [],
+    bus: [],
+    truck: [],
+  };
+  const glbVehGroup = new THREE.Group();
+  scene.add(glbVehGroup);
+
+  const createGlbCharacterRig = (variant: CharacterVariantKey, tpl: LoadedGltfAsset): GlbCharacterRig => {
+    const cloned = cloneGltfAsset(tpl, {
+      cloneMaterials: true,
+      tracker: assetManager?.resourceTracker,
+    });
+    let shirtMat: THREE.MeshStandardMaterial | undefined;
+    let pantsMat: THREE.MeshStandardMaterial | undefined;
+    let skinMat: THREE.MeshStandardMaterial | undefined;
+    let hairMat: THREE.MeshStandardMaterial | undefined;
+    let shoesMat: THREE.MeshStandardMaterial | undefined;
+
+    cloned.scene.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        const mesh = obj as THREE.Mesh;
+        mesh.castShadow = !isSoftwareGl;
+        mesh.receiveShadow = true;
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (const m of mats) {
+          const sm = m as THREE.MeshStandardMaterial;
+          if (!sm) continue;
+          if (sm.name === 'mat_shirt') shirtMat = sm;
+          else if (sm.name === 'mat_pants') pantsMat = sm;
+          else if (sm.name === 'mat_skin') skinMat = sm;
+          else if (sm.name === 'mat_hair') hairMat = sm;
+          else if (sm.name === 'mat_shoes') shoesMat = sm;
+        }
+      }
+    });
+
+    const mixer = new THREE.AnimationMixer(cloned.scene);
+    const actions: Partial<Record<CitizenAnimState, THREE.AnimationAction>> = {};
+    const stateNames: CitizenAnimState[] = [
+      'Idle', 'Wait', 'Sit', 'StandUp', 'WalkSlow', 'Walk', 'WalkFast', 'Run', 'Talk', 'Shop', 'Work',
+    ];
+    for (const sName of stateNames) {
+      const clip = THREE.AnimationClip.findByName(cloned.animations, sName);
+      if (clip) {
+        const act = mixer.clipAction(clip);
+        act.setLoop(sName === 'StandUp' ? THREE.LoopOnce : THREE.LoopRepeat, sName === 'StandUp' ? 1 : Infinity);
+        act.clampWhenFinished = sName === 'StandUp';
+        actions[sName] = act;
+      }
+    }
+    actions.Idle?.play();
+    cloned.scene.visible = false;
+    glbCharGroup.add(cloned.scene);
+
+    return {
+      variant,
+      citizenId: '',
+      group: cloned.scene,
+      mixer,
+      actions,
+      activeState: 'Idle',
+      shirtMat,
+      pantsMat,
+      skinMat,
+      hairMat,
+      shoesMat,
+    };
+  };
+
+  const createGlbVehicleRig = (
+    kind: 'hatch' | 'sedan' | 'bus' | 'truck',
+    tpl: LoadedGltfAsset,
+  ): GlbVehicleRig => {
+    const cloned = cloneGltfAsset(tpl, {
+      cloneMaterials: true,
+      tracker: assetManager?.resourceTracker,
+    });
+    let bodyMat: THREE.MeshStandardMaterial | undefined;
+
+    cloned.scene.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        const mesh = obj as THREE.Mesh;
+        mesh.castShadow = !isSoftwareGl;
+        mesh.receiveShadow = true;
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (const m of mats) {
+          const sm = m as THREE.MeshStandardMaterial;
+          if (sm?.name === 'mat_body') bodyMat = sm;
+        }
+      }
+    });
+    cloned.scene.visible = false;
+    glbVehGroup.add(cloned.scene);
+    return {
+      kind,
+      group: cloned.scene,
+      bodyMat,
+    };
+  };
+
+  if (assetManager) {
+    (['adult', 'elder', 'youth'] as CharacterVariantKey[]).forEach((variant) => {
+      const url = LOCAL_ASSET_MANIFEST.characters[variant];
+      if (assetManager.hasRegisteredAsset(url)) {
+        void assetManager.loadGltf(`char_${variant}`, url).then((loaded) => {
+          if (!loaded) return;
+          if (systemDisposed) {
+            assetManager.releaseInstance(loaded.scene);
+            return;
+          }
+          glbCharTemplates[variant] = loaded;
+        });
+      }
+    });
+    (['hatch', 'sedan', 'bus', 'truck'] as const).forEach((vk) => {
+      const url = LOCAL_ASSET_MANIFEST.vehicles[vk];
+      if (assetManager.hasRegisteredAsset(url)) {
+        void assetManager.loadGltf(`veh_${vk}`, url).then((loaded) => {
+          if (!loaded) return;
+          if (systemDisposed) {
+            assetManager.releaseInstance(loaded.scene);
+            return;
+          }
+          glbVehTemplates[vk] = loaded;
+        });
+      }
+    });
+  }
+
+  // --- 3. Articulated Procedural Fallback Pooled 3D Humanoids with Knee/Elbow Joints ---
   const clips = buildHumanoidAnimationClips();
-  const limbGeo = new THREE.BoxGeometry(0.055, 0.17, 0.055);
-  limbGeo.translate(0, -0.085, 0);
-  const shoeGeo = new THREE.BoxGeometry(0.06, 0.035, 0.082);
-  const torsoGeo = new THREE.BoxGeometry(0.145, 0.19, 0.088);
-  const backpackGeo = new THREE.BoxGeometry(0.105, 0.135, 0.055);
-  const headGeo = new THREE.SphereGeometry(0.055, 10, 8);
-  const hairGeo = new THREE.SphereGeometry(0.059, 10, 7, 0, Math.PI * 2, 0, Math.PI * 0.58);
-  const bunGeo = new THREE.SphereGeometry(0.028, 7, 6);
+  const limbSegGeo = new THREE.CapsuleGeometry(0.024, 0.052, 4, 8);
+  limbSegGeo.translate(0, -0.044, 0);
+  const armSegGeo = new THREE.CapsuleGeometry(0.019, 0.045, 4, 8);
+  armSegGeo.translate(0, -0.038, 0);
+  const shoeGeo = new THREE.BoxGeometry(0.056, 0.032, 0.078);
+  const torsoGeo = new THREE.CapsuleGeometry(0.068, 0.095, 5, 10);
+  const backpackGeo = new THREE.BoxGeometry(0.102, 0.13, 0.052);
+  const headGeo = new THREE.SphereGeometry(0.054, 12, 10);
+  const eyeGeo = new THREE.SphereGeometry(0.0075, 6, 5);
+  const hairGeo = new THREE.SphereGeometry(0.058, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.58);
+  const bunGeo = new THREE.SphereGeometry(0.027, 8, 6);
   const hatBrimGeo = new THREE.CylinderGeometry(0.078, 0.078, 0.012, 10);
   const hatCrownGeo = new THREE.CylinderGeometry(0.052, 0.058, 0.04, 10);
   const sharedShoeMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.75 });
+  const sharedEyeMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.4 });
 
   const detailedGroup = new THREE.Group();
   scene.add(detailedGroup);
@@ -422,6 +760,7 @@ export function createTrafficAndCitizenSystem(
 
     const torsoMesh = new THREE.Mesh(torsoGeo, torsoMat);
     torsoMesh.position.y = 0.27;
+    torsoMesh.scale.set(1.05, 1.0, 0.72);
     torsoMesh.castShadow = !isSoftwareGl;
     bodyRoot.add(torsoMesh);
 
@@ -431,65 +770,91 @@ export function createTrafficAndCitizenSystem(
     bodyRoot.add(backpackMesh);
 
     const headMesh = new THREE.Mesh(headGeo, skinMat);
-    headMesh.position.y = 0.42;
+    headMesh.position.y = 0.425;
+    headMesh.scale.set(0.92, 1.06, 0.96);
     headMesh.castShadow = !isSoftwareGl;
     bodyRoot.add(headMesh);
 
+    const leftEye = new THREE.Mesh(eyeGeo, sharedEyeMat);
+    leftEye.position.set(-0.018, 0.43, 0.047);
+    const rightEye = new THREE.Mesh(eyeGeo, sharedEyeMat);
+    rightEye.position.set(0.018, 0.43, 0.047);
+    bodyRoot.add(leftEye, rightEye);
+
     const hairMesh = new THREE.Mesh(hairGeo, hairMat);
-    hairMesh.position.y = 0.425;
+    hairMesh.position.y = 0.432;
     bodyRoot.add(hairMesh);
 
     const bunMesh = new THREE.Mesh(bunGeo, hairMat);
-    bunMesh.position.set(0, 0.44, -0.05);
+    bunMesh.position.set(0, 0.445, -0.05);
     bodyRoot.add(bunMesh);
 
     const hatBrimMesh = new THREE.Mesh(hatBrimGeo, hatMat);
-    hatBrimMesh.position.set(0, 0.455, 0.01);
+    hatBrimMesh.position.set(0, 0.46, 0.01);
     bodyRoot.add(hatBrimMesh);
 
     const hatCrownMesh = new THREE.Mesh(hatCrownGeo, hatMat);
-    hatCrownMesh.position.set(0, 0.478, 0);
+    hatCrownMesh.position.set(0, 0.483, 0);
     bodyRoot.add(hatCrownMesh);
 
     const leftLegPivot = new THREE.Group();
     leftLegPivot.name = 'leftLeg';
     leftLegPivot.position.set(-0.036, 0.175, 0);
-    const leftLegMesh = new THREE.Mesh(limbGeo, pantsMat);
+    const leftLegMesh = new THREE.Mesh(limbSegGeo, pantsMat);
+    const leftShinPivot = new THREE.Group();
+    leftShinPivot.name = 'leftShin';
+    leftShinPivot.position.set(0, -0.085, 0);
+    const leftShinMesh = new THREE.Mesh(limbSegGeo, pantsMat);
     const leftShoeMesh = new THREE.Mesh(shoeGeo, sharedShoeMat);
-    leftShoeMesh.position.set(0, -0.158, 0.014);
-    leftLegPivot.add(leftLegMesh, leftShoeMesh);
+    leftShoeMesh.position.set(0, -0.075, 0.014);
+    leftShinPivot.add(leftShinMesh, leftShoeMesh);
+    leftLegPivot.add(leftLegMesh, leftShinPivot);
     bodyRoot.add(leftLegPivot);
 
     const rightLegPivot = new THREE.Group();
     rightLegPivot.name = 'rightLeg';
     rightLegPivot.position.set(0.036, 0.175, 0);
-    const rightLegMesh = new THREE.Mesh(limbGeo, pantsMat);
+    const rightLegMesh = new THREE.Mesh(limbSegGeo, pantsMat);
+    const rightShinPivot = new THREE.Group();
+    rightShinPivot.name = 'rightShin';
+    rightShinPivot.position.set(0, -0.085, 0);
+    const rightShinMesh = new THREE.Mesh(limbSegGeo, pantsMat);
     const rightShoeMesh = new THREE.Mesh(shoeGeo, sharedShoeMat);
-    rightShoeMesh.position.set(0, -0.158, 0.014);
-    rightLegPivot.add(rightLegMesh, rightShoeMesh);
+    rightShoeMesh.position.set(0, -0.075, 0.014);
+    rightShinPivot.add(rightShinMesh, rightShoeMesh);
+    rightLegPivot.add(rightLegMesh, rightShinPivot);
     bodyRoot.add(rightLegPivot);
 
     const leftArmPivot = new THREE.Group();
     leftArmPivot.name = 'leftArm';
-    leftArmPivot.position.set(-0.098, 0.35, 0);
-    const leftArmMesh = new THREE.Mesh(limbGeo, torsoMat);
-    leftArmMesh.scale.set(0.8, 0.9, 0.8);
-    leftArmPivot.add(leftArmMesh);
+    leftArmPivot.position.set(-0.094, 0.35, 0);
+    const leftArmMesh = new THREE.Mesh(armSegGeo, torsoMat);
+    const leftForeArmPivot = new THREE.Group();
+    leftForeArmPivot.name = 'leftForeArm';
+    leftForeArmPivot.position.set(0, -0.074, 0);
+    const leftForeArmMesh = new THREE.Mesh(armSegGeo, skinMat);
+    leftForeArmPivot.add(leftForeArmMesh);
+    leftArmPivot.add(leftArmMesh, leftForeArmPivot);
     bodyRoot.add(leftArmPivot);
 
     const rightArmPivot = new THREE.Group();
     rightArmPivot.name = 'rightArm';
-    rightArmPivot.position.set(0.098, 0.35, 0);
-    const rightArmMesh = new THREE.Mesh(limbGeo, torsoMat);
-    rightArmMesh.scale.set(0.8, 0.9, 0.8);
-    rightArmPivot.add(rightArmMesh);
+    rightArmPivot.position.set(0.094, 0.35, 0);
+    const rightArmMesh = new THREE.Mesh(armSegGeo, torsoMat);
+    const rightForeArmPivot = new THREE.Group();
+    rightForeArmPivot.name = 'rightForeArm';
+    rightForeArmPivot.position.set(0, -0.074, 0);
+    const rightForeArmMesh = new THREE.Mesh(armSegGeo, skinMat);
+    rightForeArmPivot.add(rightForeArmMesh);
+    rightArmPivot.add(rightArmMesh, rightForeArmPivot);
     bodyRoot.add(rightArmPivot);
 
     const mixer = new THREE.AnimationMixer(group);
     const actions = {} as Record<CitizenAnimState, THREE.AnimationAction>;
     (Object.keys(clips) as CitizenAnimState[]).forEach((stateKey) => {
       const action = mixer.clipAction(clips[stateKey]);
-      action.setLoop(THREE.LoopRepeat, Infinity);
+      action.setLoop(stateKey === 'StandUp' ? THREE.LoopOnce : THREE.LoopRepeat, stateKey === 'StandUp' ? 1 : Infinity);
+      action.clampWhenFinished = stateKey === 'StandUp';
       actions[stateKey] = action;
     });
     actions.Idle.play();
@@ -503,8 +868,12 @@ export function createTrafficAndCitizenSystem(
       citizenId: '',
       leftLegPivot,
       rightLegPivot,
+      leftShinPivot,
+      rightShinPivot,
       leftArmPivot,
       rightArmPivot,
+      leftForeArmPivot,
+      rightForeArmPivot,
       headMesh,
       hairMesh,
       bunMesh,
@@ -514,8 +883,12 @@ export function createTrafficAndCitizenSystem(
       torsoMesh,
       leftLegMesh,
       rightLegMesh,
+      leftShinMesh,
+      rightShinMesh,
       leftArmMesh,
       rightArmMesh,
+      leftForeArmMesh,
+      rightForeArmMesh,
       hatMat,
       backpackMat,
     });
@@ -536,7 +909,7 @@ export function createTrafficAndCitizenSystem(
   });
 
   const syncRoads = (_tiles: TileData[]) => {
-    // Authoritative vehicles come from simulation TrafficEngine; nothing needed here.
+    // Authoritative vehicles come from simulation TrafficEngine.
   };
 
   let animTime = 0;
@@ -553,7 +926,9 @@ export function createTrafficAndCitizenSystem(
     pedestrianDensity: number,
     cameraTarget: THREE.Vector3,
     detailDistance: number,
+    alpha = 1,
   ) => {
+    const safeAlpha = Number.isFinite(alpha) ? Math.min(1, Math.max(0, alpha)) : 1;
     if (!simPaused) {
       animTime += dt * Math.max(0.5, Math.min(2.2, speedMultiplier));
     }
@@ -573,7 +948,6 @@ export function createTrafficAndCitizenSystem(
       const tile = tiles[sig.z * GRID_SIZE + sig.x];
       const baseY = (tile ? getTilePadElevation(tile) : 0.06) + 0.05;
 
-      // Two corner posts per signalized intersection (NS & EW)
       const nsAspect = getSignalAspectForDirection(sig, 0, 1);
       const ewAspect = getSignalAspectForDirection(sig, 1, 0);
 
@@ -606,27 +980,44 @@ export function createTrafficAndCitizenSystem(
     signalLensInst.instanceMatrix.needsUpdate = true;
     if (signalLensInst.instanceColor) signalLensInst.instanceColor.needsUpdate = true;
 
-    // --- 2. Render Simulation-Driven Vehicles ---
+    // --- 2. Render Simulation-Driven Vehicles (Interpolated + GLB for Hatch/Sedan/Bus/Truck) ---
     vehicles.length = 0;
     const vCount = Math.min(maxVehicles, simVehicles.length);
+    let instBodyCount = 0;
     let wheelCount = 0;
     let hlCount = 0;
     let tlCount = 0;
     let beaconCount = 0;
+    const usedGlbVeh: Record<'hatch' | 'sedan' | 'bus' | 'truck', number> = {
+      hatch: 0,
+      sedan: 0,
+      bus: 0,
+      truck: 0,
+    };
 
     for (let i = 0; i < vCount; i++) {
       const sv = simVehicles[i];
-      const seed = hashStr(sv.id);
-      const kind = mapRoleToVehicleKind(sv, seed);
+      if (!Number.isFinite(sv.x) || !Number.isFinite(sv.z)) continue;
+      const kind = mapRoleToVehicleKind(sv);
       const spec = VEHICLE_SPECS[kind];
 
-      const [wxCenter, wzCenter] = tileToWorld(sv.x, sv.z);
+      const interpTx = sv.prevX !== undefined ? THREE.MathUtils.lerp(sv.prevX, sv.x, safeAlpha) : sv.x;
+      const interpTz = sv.prevZ !== undefined ? THREE.MathUtils.lerp(sv.prevZ, sv.z, safeAlpha) : sv.z;
+      const interpYaw = sv.prevYaw !== undefined ? lerpAngle(sv.prevYaw, sv.yaw, safeAlpha) : sv.yaw;
+
+      const [wxCenter, wzCenter] = tileToWorld(interpTx, interpTz);
       const coords = worldToTile(wxCenter, wzCenter);
       const tile = coords ? tiles[coords[1] * GRID_SIZE + coords[0]] : null;
-      const roadBaseY = (tile ? getTilePadElevation(tile) : 0.06) + 0.058;
+      const targetRoadY = (tile ? getTilePadElevation(tile) : 0.06) + 0.058;
+      const prevVehY = vehicleVisY.get(sv.id);
+      const roadBaseY =
+        prevVehY !== undefined && !simPaused
+          ? THREE.MathUtils.lerp(prevVehY, targetRoadY, Math.min(1, 1 - Math.exp(-14 * dt)))
+          : targetRoadY;
+      vehicleVisY.set(sv.id, roadBaseY);
 
-      const dirX = Math.sin(sv.yaw);
-      const dirZ = Math.cos(sv.yaw);
+      const dirX = Math.sin(interpYaw);
+      const dirZ = Math.cos(interpYaw);
       const laneOff =
         kind === 'moto'
           ? 0.17
@@ -635,19 +1026,51 @@ export function createTrafficAndCitizenSystem(
             : 0.24;
       const px = wxCenter - dirZ * laneOff;
       const pz = wzCenter + dirX * laneOff;
-
       const isBraking = sv.braking || sv.waitingAtSignal || sv.waitingForCrosswalk || sv.speed < 0.05;
+      const targetPitch = isBraking && sv.speed > 0.02 ? 0.022 : 0;
+      const prevPitch = vehiclePitch.get(sv.id) ?? 0;
+      const pitch = !simPaused
+        ? THREE.MathUtils.lerp(prevPitch, targetPitch, Math.min(1, 1 - Math.exp(-12 * dt)))
+        : prevPitch;
+      vehiclePitch.set(sv.id, pitch);
+
+      const rawYawDelta =
+        sv.prevYaw !== undefined
+          ? ((sv.yaw - sv.prevYaw + Math.PI * 3) % (Math.PI * 2)) - Math.PI
+          : 0;
+      const steerYaw = THREE.MathUtils.clamp(rawYawDelta * 2.4, -0.35, 0.35);
 
       vehicles.push({
         id: sv.id,
         kind,
         x: px,
         z: pz,
-        rotY: sv.yaw,
+        rotY: interpYaw,
         currentSpeed: sv.speed,
         braking: isBraking,
         color: sv.color,
       });
+
+      const camDist = Math.hypot(px - cameraTarget.x, pz - cameraTarget.z);
+      const glbKind =
+        kind === 'hatch' || kind === 'sedan' || kind === 'bus' || kind === 'truck' ? kind : null;
+      const tpl = glbKind ? glbVehTemplates[glbKind] : undefined;
+
+      if (glbKind && tpl && camDist <= detailDistance * 1.45) {
+        const pool = glbVehPools[glbKind];
+        const idx = usedGlbVeh[glbKind]++;
+        if (!pool[idx]) {
+          pool[idx] = createGlbVehicleRig(glbKind, tpl);
+        }
+        const vr = pool[idx];
+        vr.group.visible = true;
+        vr.group.position.set(px, roadBaseY, pz);
+        vr.group.rotation.set(pitch, interpYaw, 0);
+        if (vr.bodyMat) {
+          vr.bodyMat.color.setHex(sv.color);
+        }
+        continue;
+      }
 
       if (!simPaused) {
         const prevPhase = vehicleWheelPhase.get(sv.id) ?? 0;
@@ -657,73 +1080,87 @@ export function createTrafficAndCitizenSystem(
 
       // Body
       _dummy.position.set(px, roadBaseY + spec.wheelR + spec.bodyH * 0.5, pz);
-      _dummy.rotation.set(0, sv.yaw, 0);
+      _dummy.rotation.set(pitch, interpYaw, 0);
       _dummy.scale.set(spec.bodyW, spec.bodyH, spec.bodyL);
       _dummy.updateMatrix();
-      bodyInst.setMatrixAt(i, _dummy.matrix);
+      bodyInst.setMatrixAt(instBodyCount, _dummy.matrix);
       _color.setHex(sv.color);
-      bodyInst.setColorAt(i, _color);
+      bodyInst.setColorAt(instBodyCount, _color);
 
       // Cabin
       const cabX = px + dirX * spec.cabZOffset;
       const cabZ = pz + dirZ * spec.cabZOffset;
       _dummy.position.set(cabX, roadBaseY + spec.wheelR + spec.bodyH + spec.cabH * 0.45, cabZ);
-      _dummy.rotation.set(0, sv.yaw, 0);
+      _dummy.rotation.set(pitch, interpYaw, 0);
       _dummy.scale.set(spec.cabW, spec.cabH, spec.cabL);
       _dummy.updateMatrix();
-      cabInst.setMatrixAt(i, _dummy.matrix);
+      cabInst.setMatrixAt(instBodyCount, _dummy.matrix);
+      instBodyCount++;
 
-      // 4 Wheels rotating cleanly with traveled distance
+      // 4 Wheels + alloy rims rotating cleanly with traveled distance (front wheels steer)
       const wxOff = spec.bodyW * 0.48;
       const wzOff = spec.axleSpread;
-      const wheelOffsets: [number, number][] = [
-        [-wxOff, wzOff],
-        [wxOff, wzOff],
-        [-wxOff, -wzOff],
-        [wxOff, -wzOff],
+      const wheelOffsets: [number, number, boolean][] = [
+        [-wxOff, wzOff, true],
+        [wxOff, wzOff, true],
+        [-wxOff, -wzOff, false],
+        [wxOff, -wzOff, false],
       ];
-      for (const [lx, lz] of wheelOffsets) {
+      for (const [lx, lz, isFront] of wheelOffsets) {
         const wpx = px + lx * dirZ + lz * dirX;
         const wpz = pz - lx * dirX + lz * dirZ;
         _dummy.position.set(wpx, roadBaseY + spec.wheelR, wpz);
-        _dummy.rotation.set(wheelRotX, sv.yaw, 0);
+        _dummy.rotation.set(wheelRotX, interpYaw + (isFront ? steerYaw : 0), 0);
         _dummy.scale.set(spec.wheelW, spec.wheelR, spec.wheelR);
         _dummy.updateMatrix();
-        wheelInst.setMatrixAt(wheelCount++, _dummy.matrix);
+        wheelInst.setMatrixAt(wheelCount, _dummy.matrix);
+        rimInst.setMatrixAt(wheelCount, _dummy.matrix);
+        wheelCount++;
       }
 
-      // Headlights & Taillights
+      // Headlights & Taillights (brake lights flare brightly on deceleration)
       const lightW = spec.bodyW * 0.34;
       const halfL = spec.bodyL * 0.502;
       const lightY = roadBaseY + spec.wheelR + spec.bodyH * 0.48;
       for (const side of [-1, 1]) {
         const lx = side * lightW;
         _dummy.position.set(px + lx * dirZ + halfL * dirX, lightY, pz - lx * dirX + halfL * dirZ);
-        _dummy.rotation.set(0, sv.yaw, 0);
+        _dummy.rotation.set(pitch, interpYaw, 0);
         _dummy.scale.set(0.05, 0.035, 0.02);
         _dummy.updateMatrix();
         headLightInst.setMatrixAt(hlCount++, _dummy.matrix);
 
-        const tlScale = isBraking ? 1.55 : 1.0;
+        const tlScale = isBraking ? 1.65 : 1.0;
         _dummy.position.set(px + lx * dirZ - halfL * dirX, lightY, pz - lx * dirX - halfL * dirZ);
         _dummy.scale.set(0.055 * tlScale, 0.038 * tlScale, 0.02);
         _dummy.updateMatrix();
-        tailLightInst.setMatrixAt(tlCount++, _dummy.matrix);
+        tailLightInst.setMatrixAt(tlCount, _dummy.matrix);
+        _color.setHex(isBraking ? 0xff453a : 0x8a1c1c);
+        tailLightInst.setColorAt(tlCount, _color);
+        tlCount++;
       }
 
       // Emergency lightbar
       if (kind === 'police' || kind === 'ambulance' || kind === 'fire') {
         _dummy.position.set(cabX, roadBaseY + spec.wheelR + spec.bodyH + spec.cabH + 0.025, cabZ);
-        _dummy.rotation.set(0, sv.yaw, 0);
+        _dummy.rotation.set(pitch, interpYaw, 0);
         _dummy.scale.set(spec.cabW * 0.68, 0.035, 0.065);
         _dummy.updateMatrix();
         beaconInst.setMatrixAt(beaconCount++, _dummy.matrix);
       }
     }
 
-    bodyInst.count = vCount;
-    cabInst.count = vCount;
+    (['hatch', 'sedan', 'bus', 'truck'] as const).forEach((vk) => {
+      const pool = glbVehPools[vk];
+      for (let k = usedGlbVeh[vk]; k < pool.length; k++) {
+        pool[k].group.visible = false;
+      }
+    });
+
+    bodyInst.count = instBodyCount;
+    cabInst.count = instBodyCount;
     wheelInst.count = wheelCount;
+    rimInst.count = wheelCount;
     headLightInst.count = hlCount;
     tailLightInst.count = tlCount;
     beaconInst.count = beaconCount;
@@ -732,13 +1169,20 @@ export function createTrafficAndCitizenSystem(
     if (bodyInst.instanceColor) bodyInst.instanceColor.needsUpdate = true;
     cabInst.instanceMatrix.needsUpdate = true;
     wheelInst.instanceMatrix.needsUpdate = true;
+    rimInst.instanceMatrix.needsUpdate = true;
     headLightInst.instanceMatrix.needsUpdate = true;
     tailLightInst.instanceMatrix.needsUpdate = true;
+    if (tailLightInst.instanceColor) tailLightInst.instanceColor.needsUpdate = true;
     beaconInst.instanceMatrix.needsUpdate = true;
 
-    // --- 3. Articulated Citizens with AnimationMixer & Building Hiding ---
-    let nearIdx = 0;
+    // --- 3. Articulated Citizens (GLB SkinnedMesh + Procedural Fallback + Interpolation) ---
+    let nearProcIdx = 0;
     let farIdx = 0;
+    const usedGlbChar: Record<CharacterVariantKey, number> = {
+      adult: 0,
+      elder: 0,
+      youth: 0,
+    };
     const densityCap = Math.max(
       12,
       Math.round(citizens.length * Math.min(1.5, Math.max(0.2, pedestrianDensity))),
@@ -747,116 +1191,204 @@ export function createTrafficAndCitizenSystem(
 
     for (let i = 0; i < citTotal; i++) {
       const cit = citizens[i];
-      // Hide citizen cleanly when inside a building
-      if (cit.insideBuildingId) continue;
+      if (cit.insideBuildingId || !Number.isFinite(cit.x) || !Number.isFinite(cit.z)) continue;
 
-      const [wx, wz] = tileToWorld(cit.x, cit.z);
+      const interpTx = cit.prevX !== undefined ? THREE.MathUtils.lerp(cit.prevX, cit.x, safeAlpha) : cit.x;
+      const interpTz = cit.prevZ !== undefined ? THREE.MathUtils.lerp(cit.prevZ, cit.z, safeAlpha) : cit.z;
+      const rawYaw = cit.yaw ?? 0;
+      const interpYaw = cit.prevYaw !== undefined ? lerpAngle(cit.prevYaw, rawYaw, safeAlpha) : rawYaw;
+
+      const [wx, wz] = tileToWorld(interpTx, interpTz);
       const coords = worldToTile(wx, wz);
       const tile = coords ? tiles[coords[1] * GRID_SIZE + coords[0]] : null;
-      const groundY = (tile ? getTilePadElevation(tile) : 0.06) + (tile && tile.road !== 'none' ? 0.052 : 0.01);
+      let targetGroundY = groundHeightAt(wx, wz, tiles);
+      if (tile && tile.road !== 'none') {
+        const [rx, rz] = tileToWorld(tile.x, tile.z);
+        const roadHalf =
+          (tile.road === 'avenida' ? WORLD_SCALE.avenueAsphaltWidthU : WORLD_SCALE.streetAsphaltWidthU) * 0.5;
+        const onAsphalt = Math.max(Math.abs(wx - rx), Math.abs(wz - rz)) < roadHalf;
+        targetGroundY = getTilePadElevation(tile) + (onAsphalt ? 0.058 : 0.05);
+      } else if (tile && tile.building) {
+        const isLeisurePad = tile.building.type === 'praca' || tile.building.type === 'parque';
+        targetGroundY = getTilePadElevation(tile) + (isLeisurePad ? 0.032 : 0.015);
+      }
+      const prevCitY = citizenVisY.get(cit.id);
+      const groundY =
+        prevCitY !== undefined && !simPaused
+          ? THREE.MathUtils.lerp(prevCitY, targetGroundY, Math.min(1, 1 - Math.exp(-16 * dt)))
+          : targetGroundY;
+      citizenVisY.set(cit.id, groundY);
 
       const camDist = Math.hypot(wx - cameraTarget.x, wz - cameraTarget.z);
       const seed = cit.appearanceSeed ?? hashStr(cit.id);
       const shirtHex = cit.behaviorState === 'Protesting' || cit.state === 'protesting' ? 0xef4444 : cit.shirtColor;
       const targetHeightU = getCitizenHeightWorld(cit.age, seed);
-      const heightScale = targetHeightU / 0.475;
+      const baseVariantH = cit.age >= 64 ? 0.456 : cit.age <= 17 ? 0.38 : 0.475;
+      const heightScale = targetHeightU / baseVariantH;
       const spd = cit.currentSpeed ?? 0;
 
-      if (camDist <= detailDistance && nearIdx < maxDetailedCitizens) {
-        const rig = humanPool[nearIdx++];
-        rig.group.visible = true;
-        const rawAnim: CitizenAnimState = cit.animState ?? 'Idle';
-        let desiredAnim: CitizenAnimState = rawAnim;
-        if (
-          rawAnim !== 'Sit' &&
-          rawAnim !== 'Talk' &&
-          rawAnim !== 'Work' &&
-          rawAnim !== 'Shop' &&
-          (cit.movementState === 'stopped' || cit.movementState === 'waiting' || spd < 0.015)
-        ) {
-          desiredAnim = cit.movementState === 'waiting' ? 'Wait' : 'Idle';
-        }
+      const rawAnim: CitizenAnimState = cit.animState ?? 'Idle';
+      let desiredAnim: CitizenAnimState = rawAnim;
+      if (
+        rawAnim !== 'Sit' &&
+        rawAnim !== 'StandUp' &&
+        rawAnim !== 'Talk' &&
+        rawAnim !== 'Work' &&
+        rawAnim !== 'Shop' &&
+        (cit.movementState === 'stopped' || cit.movementState === 'waiting' || spd < 0.015)
+      ) {
+        desiredAnim = cit.movementState === 'waiting' ? 'Wait' : 'Idle';
+      }
 
-        const sitElevation = desiredAnim === 'Sit' ? 0.082 : 0;
-        rig.group.position.set(wx, groundY + sitElevation, wz);
-        rig.group.rotation.y = desiredAnim === 'Sit' ? (cit.sittingYaw ?? cit.yaw ?? 0) : (cit.yaw ?? 0);
-        rig.group.scale.setScalar(heightScale);
+      const sitElevation = desiredAnim === 'Sit' ? 0.072 : desiredAnim === 'StandUp' ? 0.036 : 0;
+      const renderYaw = desiredAnim === 'Sit' ? (cit.sittingYaw ?? interpYaw) : interpYaw;
+      const isLocomoting =
+        desiredAnim === 'Run' ||
+        desiredAnim === 'WalkFast' ||
+        desiredAnim === 'Walk' ||
+        desiredAnim === 'WalkSlow';
+      const walkRefTileSpeed = metersToTile(1.3);
+      const speedRatio = isLocomoting ? Math.max(0.45, Math.min(2.1, spd / walkRefTileSpeed)) : 1.0;
 
-        if (rig.activeState !== desiredAnim) {
-          const prevAction = rig.actions[rig.activeState];
-          const nextAction = rig.actions[desiredAnim];
-          if (nextAction) {
-            nextAction.reset().fadeIn(0.18).play();
-            if (prevAction && prevAction !== nextAction) {
-              prevAction.fadeOut(0.18);
-            }
-            rig.activeState = desiredAnim;
+      const variantKey: CharacterVariantKey = cit.age >= 64 ? 'elder' : cit.age <= 17 ? 'youth' : 'adult';
+      const glbTpl = glbCharTemplates[variantKey];
+      const totalDetailedUsed =
+        nearProcIdx + usedGlbChar.adult + usedGlbChar.elder + usedGlbChar.youth;
+
+      const app = cit.appearance;
+      const pantsHex = app?.pantsColor ?? PANTS_TONES[Math.abs(seed) % PANTS_TONES.length];
+      const skinHex = app?.skinColor ?? SKIN_TONES[Math.abs(seed >> 3) % SKIN_TONES.length];
+      const hairHex = app?.hairColor ?? HAIR_TONES[Math.abs(seed >> 6) % HAIR_TONES.length];
+      const shoesHex = app?.shoesColor ?? 0x1e293b;
+      const persistedShirtHex =
+        cit.behaviorState === 'Protesting' || cit.state === 'protesting'
+          ? 0xef4444
+          : app?.shirtColor ?? shirtHex;
+
+      if (camDist <= detailDistance && totalDetailedUsed < maxDetailedCitizens) {
+        if (glbTpl) {
+          const pool = glbCharPools[variantKey];
+          const idx = usedGlbChar[variantKey]++;
+          if (!pool[idx]) {
+            pool[idx] = createGlbCharacterRig(variantKey, glbTpl);
           }
+          const grig = pool[idx];
+          const identityChanged = grig.citizenId !== cit.id;
+          grig.citizenId = cit.id;
+          grig.group.visible = true;
+          grig.group.position.set(wx, groundY + sitElevation, wz);
+          grig.group.rotation.y = renderYaw;
+          grig.group.scale.setScalar(heightScale * (app?.heightScale ?? 1.0));
+
+          if (identityChanged) {
+            grig.mixer.stopAllAction();
+            const targetAct = grig.actions[desiredAnim] ?? grig.actions.Idle;
+            targetAct?.reset().setEffectiveTimeScale(1).setEffectiveWeight(1).play();
+            grig.activeState = desiredAnim;
+          } else if (grig.activeState !== desiredAnim) {
+            const prevAction = grig.actions[grig.activeState];
+            const nextAction = grig.actions[desiredAnim] ?? grig.actions.Idle;
+            if (nextAction) {
+              const fadeDur = desiredAnim === 'StandUp' || grig.activeState === 'StandUp' ? 0.12 : 0.22;
+              nextAction.reset().setEffectiveTimeScale(1).setEffectiveWeight(1).play();
+              if (prevAction && prevAction !== nextAction) {
+                prevAction.crossFadeTo(nextAction, fadeDur, true);
+              }
+              grig.activeState = desiredAnim;
+            }
+          }
+
+          if (!simPaused) {
+            grig.mixer.update(dt * speedRatio);
+          }
+
+          grig.shirtMat?.color.setHex(persistedShirtHex);
+          grig.pantsMat?.color.setHex(pantsHex);
+          grig.skinMat?.color.setHex(skinHex);
+          grig.hairMat?.color.setHex(hairHex);
+          grig.shoesMat?.color.setHex(shoesHex);
+        } else {
+          const rig = humanPool[nearProcIdx++];
+          const identityChanged = rig.citizenId !== cit.id;
+          rig.citizenId = cit.id;
+          rig.group.visible = true;
+          rig.group.position.set(wx, groundY + sitElevation, wz);
+          rig.group.rotation.y = renderYaw;
+          rig.group.scale.setScalar((targetHeightU / 0.475) * (app?.heightScale ?? 1.0));
+
+          if (identityChanged) {
+            rig.mixer.stopAllAction();
+            rig.actions[desiredAnim]?.reset().setEffectiveTimeScale(1).setEffectiveWeight(1).play();
+            rig.activeState = desiredAnim;
+          } else if (rig.activeState !== desiredAnim) {
+            const prevAction = rig.actions[rig.activeState];
+            const nextAction = rig.actions[desiredAnim];
+            if (nextAction) {
+              const fadeDur = desiredAnim === 'StandUp' || rig.activeState === 'StandUp' ? 0.12 : 0.22;
+              nextAction.reset().setEffectiveTimeScale(1).setEffectiveWeight(1).play();
+              if (prevAction && prevAction !== nextAction) {
+                prevAction.crossFadeTo(nextAction, fadeDur, true);
+              }
+              rig.activeState = desiredAnim;
+            }
+          }
+
+          if (!simPaused) {
+            rig.mixer.update(dt * speedRatio);
+          }
+
+          const style = app?.hairStyle;
+          rig.hairMesh.visible = style ? style !== 'careca' : Math.abs(seed) % 4 !== 3;
+          rig.bunMesh.visible = style ? style === 'coque' : Math.abs(seed) % 4 === 1;
+          const hasHat = style === 'careca' && Math.abs(seed) % 2 === 0;
+          rig.hatBrimMesh.visible = hasHat;
+          rig.hatCrownMesh.visible = hasHat;
+          rig.backpackMesh.visible =
+            app?.outfitStyle === 'esportivo' || cit.age <= 22 || (Math.abs(seed >> 4) % 5 === 0);
+
+          (rig.torsoMesh.material as THREE.MeshStandardMaterial).color.setHex(persistedShirtHex);
+          (rig.leftArmMesh.material as THREE.MeshStandardMaterial).color.setHex(persistedShirtHex);
+          (rig.rightArmMesh.material as THREE.MeshStandardMaterial).color.setHex(persistedShirtHex);
+          (rig.leftLegMesh.material as THREE.MeshStandardMaterial).color.setHex(pantsHex);
+          (rig.headMesh.material as THREE.MeshStandardMaterial).color.setHex(skinHex);
+          (rig.hairMesh.material as THREE.MeshStandardMaterial).color.setHex(hairHex);
+          rig.hatMat.color.setHex(HAT_TONES[Math.abs(seed >> 9) % HAT_TONES.length]);
+          rig.backpackMat.color.setHex(BACKPACK_TONES[Math.abs(seed >> 11) % BACKPACK_TONES.length]);
         }
-
-        // Couple gait playback rate strictly to physical speed (eliminates foot sliding!)
-        const isLocomoting =
-          desiredAnim === 'Run' ||
-          desiredAnim === 'WalkFast' ||
-          desiredAnim === 'Walk' ||
-          desiredAnim === 'WalkSlow';
-        const speedRatio = isLocomoting ? Math.max(0.35, Math.min(2.2, spd / 0.16)) : 1.0;
-
-        if (!simPaused) {
-          rig.mixer.update(dt * speedRatio);
-        }
-
-        // Persistent appearance variety (hairstyle, hat, backpack, skin/pants palette)
-        const hairVariant = Math.abs(seed) % 4;
-        rig.hairMesh.visible = hairVariant !== 3;
-        rig.bunMesh.visible = hairVariant === 1;
-        const hasHat = hairVariant === 2 || hairVariant === 3;
-        rig.hatBrimMesh.visible = hasHat;
-        rig.hatCrownMesh.visible = hasHat;
-        rig.backpackMesh.visible = cit.age <= 22 || (Math.abs(seed >> 4) % 5 === 0);
-
-        (rig.torsoMesh.material as THREE.MeshStandardMaterial).color.setHex(shirtHex);
-        (rig.leftArmMesh.material as THREE.MeshStandardMaterial).color.setHex(shirtHex);
-        (rig.rightArmMesh.material as THREE.MeshStandardMaterial).color.setHex(shirtHex);
-        (rig.leftLegMesh.material as THREE.MeshStandardMaterial).color.setHex(
-          PANTS_TONES[Math.abs(seed) % PANTS_TONES.length],
-        );
-        (rig.headMesh.material as THREE.MeshStandardMaterial).color.setHex(
-          SKIN_TONES[Math.abs(seed >> 3) % SKIN_TONES.length],
-        );
-        (rig.hairMesh.material as THREE.MeshStandardMaterial).color.setHex(
-          HAIR_TONES[Math.abs(seed >> 6) % HAIR_TONES.length],
-        );
-        rig.hatMat.color.setHex(HAT_TONES[Math.abs(seed >> 9) % HAT_TONES.length]);
-        rig.backpackMat.color.setHex(BACKPACK_TONES[Math.abs(seed >> 11) % BACKPACK_TONES.length]);
       } else if (farIdx < maxFarCitizens) {
         const isMoving =
           (cit.movementState === 'walking' || cit.movementState === 'jogging') && spd >= 0.015;
         const bob = !simPaused && isMoving ? Math.abs(Math.sin(animTime * 6 + i)) * 0.016 : 0;
-        const sitElevation = cit.animState === 'Sit' ? 0.075 : 0;
+        const farScale = targetHeightU / 0.475;
 
-        _dummy.position.set(wx, groundY + sitElevation + (0.085 + bob) * heightScale, wz);
-        _dummy.rotation.set(0, cit.yaw ?? 0, 0);
-        _dummy.scale.setScalar(heightScale);
+        _dummy.position.set(wx, groundY + sitElevation + (0.085 + bob) * farScale, wz);
+        _dummy.rotation.set(0, renderYaw, 0);
+        _dummy.scale.setScalar(farScale);
         _dummy.updateMatrix();
         farLegsInst.setMatrixAt(farIdx, _dummy.matrix);
 
-        _dummy.position.set(wx, groundY + sitElevation + (0.265 + bob) * heightScale, wz);
+        _dummy.position.set(wx, groundY + sitElevation + (0.265 + bob) * farScale, wz);
         _dummy.updateMatrix();
         farTorsoInst.setMatrixAt(farIdx, _dummy.matrix);
         _color.setHex(shirtHex);
         farTorsoInst.setColorAt(farIdx, _color);
 
-        _dummy.position.set(wx, groundY + sitElevation + (0.415 + bob) * heightScale, wz);
+        _dummy.position.set(wx, groundY + sitElevation + (0.415 + bob) * farScale, wz);
         _dummy.updateMatrix();
         farHeadInst.setMatrixAt(farIdx, _dummy.matrix);
         farIdx++;
       }
     }
 
-    for (let k = nearIdx; k < maxDetailedCitizens; k++) {
+    for (let k = nearProcIdx; k < maxDetailedCitizens; k++) {
       humanPool[k].group.visible = false;
     }
+    (['adult', 'elder', 'youth'] as CharacterVariantKey[]).forEach((vk) => {
+      const pool = glbCharPools[vk];
+      for (let k = usedGlbChar[vk]; k < pool.length; k++) {
+        pool[k].group.visible = false;
+      }
+    });
 
     farLegsInst.count = farIdx;
     farTorsoInst.count = farIdx;
@@ -889,10 +1421,12 @@ export function createTrafficAndCitizenSystem(
     pickVehicleAt,
     getVehicleById,
     dispose: () => {
+      systemDisposed = true;
       [
         bodyInst,
         cabInst,
         wheelInst,
+        rimInst,
         headLightInst,
         tailLightInst,
         beaconInst,
@@ -905,6 +1439,25 @@ export function createTrafficAndCitizenSystem(
         scene.remove(inst);
       });
       scene.remove(detailedGroup);
+      scene.remove(glbCharGroup);
+      scene.remove(glbVehGroup);
+
+      (['adult', 'elder', 'youth'] as CharacterVariantKey[]).forEach((vk) => {
+        glbCharPools[vk].forEach((grig) => {
+          grig.mixer.stopAllAction();
+          assetManager?.releaseInstance(grig.group);
+        });
+        const tpl = glbCharTemplates[vk];
+        if (tpl) assetManager?.releaseInstance(tpl.scene);
+      });
+      (['hatch', 'sedan', 'bus', 'truck'] as const).forEach((vk) => {
+        glbVehPools[vk].forEach((vr) => {
+          assetManager?.releaseInstance(vr.group);
+        });
+        const tpl = glbVehTemplates[vk];
+        if (tpl) assetManager?.releaseInstance(tpl.scene);
+      });
+
       humanPool.forEach((rig) => {
         rig.mixer.stopAllAction();
         (rig.torsoMesh.material as THREE.Material).dispose();
@@ -915,21 +1468,28 @@ export function createTrafficAndCitizenSystem(
         rig.backpackMat.dispose();
       });
       unitBox.dispose();
+      sculptedBodyGeo.dispose();
+      slopedCabGeo.dispose();
       wheelGeo.dispose();
-      limbGeo.dispose();
+      rimGeo.dispose();
+      limbSegGeo.dispose();
+      armSegGeo.dispose();
       shoeGeo.dispose();
       torsoGeo.dispose();
       backpackGeo.dispose();
       headGeo.dispose();
+      eyeGeo.dispose();
       hairGeo.dispose();
       bunGeo.dispose();
       hatBrimGeo.dispose();
       hatCrownGeo.dispose();
       sharedShoeMat.dispose();
+      sharedEyeMat.dispose();
       farLegsGeo.dispose();
       carPaintMat.dispose();
       cabinGlassMat.dispose();
       tireMat.dispose();
+      rimMat.dispose();
       headlightMat.dispose();
       taillightMat.dispose();
       beaconMat.dispose();

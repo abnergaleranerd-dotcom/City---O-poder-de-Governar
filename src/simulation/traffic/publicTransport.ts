@@ -1,6 +1,7 @@
 import { CitizenAgent, RoadVehicleSim, TileData, TransitLine } from '../../types/game';
 import { tileKey } from '../navigation/obstacleSystem';
 import { UrbanNavigationCache } from '../navigation/routeCache';
+import { smoothVehicleCornerPath, wouldVehicleOverlapAny } from '../navigation/spatialSafety';
 import { WORLD_SCALE } from '../worldScale';
 
 export function buildTransitLines(tiles: TileData[], navCache: UrbanNavigationCache): TransitLine[] {
@@ -87,8 +88,9 @@ export function stepPublicTransport(
       const destKey = line.stopTileKeys[1];
       const route = navCache.getRoadPath(originKey, destKey);
       if (route.found && route.points.length > 0) {
-        const startPt = route.points[0];
-        const nextPt = route.points[1] ?? startPt;
+        const smoothPoints = smoothVehicleCornerPath(route.points);
+        const startPt = smoothPoints[0];
+        const nextPt = smoothPoints[1] ?? startPt;
         const yaw = Math.atan2(nextPt.x - startPt.x, nextPt.z - startPt.z);
         const bus: RoadVehicleSim = {
           id: `bus_${line.id}_1`,
@@ -104,7 +106,7 @@ export function stepPublicTransport(
           maxSpeed: WORLD_SCALE.vehicleSpeedsTile.busMax,
           originTileKey: originKey,
           destTileKey: destKey,
-          path: route.points,
+          path: smoothPoints,
           pathIndex: 0,
           waitingAtSignal: false,
           waitingForCrosswalk: false,
@@ -114,8 +116,10 @@ export function stepPublicTransport(
           passengerIds: [],
           passengerCapacity: 18,
         };
-        vehicles.push(bus);
-        line.activeBusIds.push(bus.id);
+        if (!wouldVehicleOverlapAny(bus, vehicles, 0.08, 0.02)) {
+          vehicles.push(bus);
+          line.activeBusIds.push(bus.id);
+        }
       }
     }
 

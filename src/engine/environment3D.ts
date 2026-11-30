@@ -3,6 +3,7 @@ import { GRID_SIZE, TileData } from '../types/game';
 import type { QualityProfile } from './graphicsConfig';
 import type { ProceduralTextureSet } from './proceduralTextures';
 import { groundHeightAt, tileToWorld } from './terrainAndRoads';
+import { CityAssetManager, LOCAL_ASSET_MANIFEST } from './assetLoader';
 
 export interface NaturalEnvironmentRig {
   syncVegetationForTiles: (tiles: TileData[]) => void;
@@ -71,13 +72,76 @@ const SKY_FRAG = /* glsl */ `
   }
 `;
 
+function createOrganicFoliageClusterGeo(radius = 0.34): THREE.BufferGeometry {
+  const geo = new THREE.IcosahedronGeometry(radius, 2);
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const theta = Math.atan2(z, x);
+    const wave = 1 + 0.16 * Math.sin(theta * 3 + 1.2) + 0.11 * Math.cos(y * 8 + theta * 2);
+    const flatBottom = y < -radius * 0.25 ? 0.72 : 1.0;
+    pos.setXYZ(i, x * wave, y * flatBottom * 0.76, z * wave * 0.94);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function createGroundedTrunkGeo(): THREE.BufferGeometry {
+  const geo = new THREE.CylinderGeometry(0.042, 0.092, 0.62, 8);
+  geo.translate(0, 0.31, 0);
+  return geo;
+}
+
+function createGroundedPalmTrunkGeo(): THREE.BufferGeometry {
+  const geo = new THREE.CylinderGeometry(0.038, 0.072, 1.06, 8);
+  geo.translate(0, 0.53, 0);
+  return geo;
+}
+
+function createGroundedPalmFrondCanopyGeo(): THREE.BufferGeometry {
+  const geo = new THREE.ConeGeometry(0.46, 0.22, 9, 2, true);
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const r = Math.hypot(x, z);
+    const droop = r * r * 0.85;
+    pos.setY(i, 1.04 + y * 0.45 - droop);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function extractFirstMeshGeoByMatName(
+  root: THREE.Object3D,
+  matName: string,
+): THREE.BufferGeometry | null {
+  let found: THREE.BufferGeometry | null = null;
+  root.traverse((obj) => {
+    if (found) return;
+    if ((obj as THREE.Mesh).isMesh) {
+      const m = obj as THREE.Mesh;
+      const mat = Array.isArray(m.material) ? m.material[0] : m.material;
+      if (mat && mat.name === matName) {
+        found = m.geometry.clone();
+      }
+    }
+  });
+  return found;
+}
+
 export function createNaturalEnvironment(
   scene: THREE.Scene,
   textures: ProceduralTextureSet,
   profile: QualityProfile,
   isSoftwareGl: boolean,
   initialTiles: TileData[],
+  assetManager?: CityAssetManager,
 ): NaturalEnvironmentRig {
+  let envDisposed = false;
   const windUniform = { value: 0 };
 
   const attachWindSway = (mat: THREE.MeshStandardMaterial, amplitude: number) => {
@@ -193,16 +257,19 @@ export function createNaturalEnvironment(
   attachWindSway(crownMat, 0.045);
   attachWindSway(palmFrondMat, 0.065);
 
-  const trunkGeo = new THREE.CylinderGeometry(0.065, 0.115, 0.72, 6);
-  const crownGeoA = new THREE.IcosahedronGeometry(0.38, 1);
-  const crownGeoB = new THREE.IcosahedronGeometry(0.28, 1);
-  const palmFrondGeo = new THREE.ConeGeometry(0.46, 0.22, 6);
+  let trunkGeo = createGroundedTrunkGeo();
+  let crownGeoA = createOrganicFoliageClusterGeo(0.36);
+  crownGeoA.translate(0, 0.72, 0);
+  const crownGeoB = createOrganicFoliageClusterGeo(0.27);
+  crownGeoB.translate(0.12, 0.84, 0.08);
+  let palmTrunkGeo = createGroundedPalmTrunkGeo();
+  let palmFrondGeo = createGroundedPalmFrondCanopyGeo();
   const rockGeo = new THREE.DodecahedronGeometry(0.32, 0);
 
   const trunkInst = new THREE.InstancedMesh(trunkGeo, barkMat, Math.max(1, maxWildTrees));
   const crownAInst = new THREE.InstancedMesh(crownGeoA, crownMat, Math.max(1, maxWildTrees));
   const crownBInst = new THREE.InstancedMesh(crownGeoB, crownMat, Math.max(1, maxWildTrees));
-  const palmTrunkInst = new THREE.InstancedMesh(trunkGeo, palmTrunkMat, Math.max(1, maxPalms));
+  const palmTrunkInst = new THREE.InstancedMesh(palmTrunkGeo, palmTrunkMat, Math.max(1, maxPalms));
   const palmFrondInst = new THREE.InstancedMesh(palmFrondGeo, palmFrondMat, Math.max(1, maxPalms));
   const rockInst = new THREE.InstancedMesh(rockGeo, rockMat, Math.max(1, maxRocks));
 
@@ -212,6 +279,9 @@ export function createNaturalEnvironment(
     scene.add(inst);
   });
   rockInst.castShadow = false;
+
+  let usingGlbIpe = false;
+  let lastSyncedTiles = initialTiles;
 
   // Precompute deterministic outer highland trees & coastal rocks (static across tile edits)
   interface TreeSpot {
@@ -299,30 +369,19 @@ export function createNaturalEnvironment(
   rockInst.computeBoundingSphere();
 
   const syncVegetationForTiles = (tiles: TileData[]) => {
+    lastSyncedTiles = tiles;
     let tCount = 0;
     let pCount = 0;
 
-    // 1. Place outer highland trees
+    // 1. Place outer highland trees (all geometries grounded cleanly at y = 0)
     for (const ot of outerTrees) {
       if (tCount >= maxWildTrees) break;
-      dummy.position.set(ot.wx, ot.wy + 0.34 * ot.sc, ot.wz);
+      dummy.position.set(ot.wx, ot.wy, ot.wz);
       dummy.rotation.set(0, ot.rot, 0);
       dummy.scale.set(ot.sc, ot.sc, ot.sc);
       dummy.updateMatrix();
       trunkInst.setMatrixAt(tCount, dummy.matrix);
-
-      dummy.position.set(ot.wx, ot.wy + 0.76 * ot.sc, ot.wz);
-      dummy.scale.set(ot.sc * 1.08, ot.sc * 0.92, ot.sc * 1.05);
-      dummy.updateMatrix();
       crownAInst.setMatrixAt(tCount, dummy.matrix);
-
-      dummy.position.set(
-        ot.wx + Math.cos(ot.rot) * 0.14 * ot.sc,
-        ot.wy + 0.94 * ot.sc,
-        ot.wz + Math.sin(ot.rot) * 0.14 * ot.sc,
-      );
-      dummy.scale.set(ot.sc * 0.9, ot.sc * 0.82, ot.sc * 0.9);
-      dummy.updateMatrix();
       crownBInst.setMatrixAt(tCount, dummy.matrix);
 
       tmpColor.setHex(ot.colorHex);
@@ -343,17 +402,12 @@ export function createNaturalEnvironment(
           const wy = groundHeightAt(wx, wz, tiles);
           const ox = (hashTile(tile.x, tile.z, 401) - 0.5) * 0.9;
           const oz = (hashTile(tile.x, tile.z, 409) - 0.5) * 0.7;
-          const sc = 0.85 + r * 0.45;
-          dummy.position.set(wx + ox, wy + 0.45 * sc, wz + oz);
-          dummy.rotation.set((r - 0.5) * 0.12, r * Math.PI * 2, (r - 0.5) * 0.12);
-          dummy.scale.set(sc * 0.75, sc * 1.45, sc * 0.75);
+          const sc = 0.85 + r * 0.42;
+          dummy.position.set(wx + ox, wy, wz + oz);
+          dummy.rotation.set((r - 0.5) * 0.09, r * Math.PI * 2, (r - 0.5) * 0.09);
+          dummy.scale.set(sc, sc, sc);
           dummy.updateMatrix();
           palmTrunkInst.setMatrixAt(pCount, dummy.matrix);
-
-          dummy.position.set(wx + ox, wy + 0.98 * sc, wz + oz);
-          dummy.rotation.set(0, r * Math.PI * 2, 0);
-          dummy.scale.set(sc * 1.15, sc * 0.95, sc * 1.15);
-          dummy.updateMatrix();
           palmFrondInst.setMatrixAt(pCount, dummy.matrix);
           pCount++;
         }
@@ -373,20 +427,12 @@ export function createNaturalEnvironment(
           const wy = groundHeightAt(px, pz, tiles);
           const sc = 0.68 + r2 * 0.45;
 
-          dummy.position.set(px, wy + 0.34 * sc, pz);
+          dummy.position.set(px, wy, pz);
           dummy.rotation.set(0, r2 * Math.PI * 2, 0);
           dummy.scale.set(sc, sc, sc);
           dummy.updateMatrix();
           trunkInst.setMatrixAt(tCount, dummy.matrix);
-
-          dummy.position.set(px, wy + 0.74 * sc, pz);
-          dummy.scale.set(sc * 1.05, sc * 0.9, sc * 1.05);
-          dummy.updateMatrix();
           crownAInst.setMatrixAt(tCount, dummy.matrix);
-
-          dummy.position.set(px + 0.1 * sc, wy + 0.9 * sc, pz + 0.08 * sc);
-          dummy.scale.set(sc * 0.85, sc * 0.8, sc * 0.85);
-          dummy.updateMatrix();
           crownBInst.setMatrixAt(tCount, dummy.matrix);
 
           const colIdx = r2 > 0.92 ? 4 : r2 > 0.86 ? 5 : Math.floor(r2 * 10) % 4;
@@ -404,16 +450,12 @@ export function createNaturalEnvironment(
       if (tile.road === 'avenida' && (tile.x + tile.z) % 3 === 0 && pCount < maxPalms) {
         const [wx, wz] = tileToWorld(tile.x, tile.z);
         const wy = groundHeightAt(wx, wz, tiles) + 0.06;
-        const sc = 0.72;
-        dummy.position.set(wx, wy + 0.4 * sc, wz);
+        const sc = 0.78;
+        dummy.position.set(wx, wy, wz);
         dummy.rotation.set(0, (tile.x + tile.z) * 0.8, 0);
-        dummy.scale.set(sc * 0.65, sc * 1.35, sc * 0.65);
+        dummy.scale.set(sc, sc, sc);
         dummy.updateMatrix();
         palmTrunkInst.setMatrixAt(pCount, dummy.matrix);
-
-        dummy.position.set(wx, wy + 0.9 * sc, wz);
-        dummy.scale.set(sc * 0.95, sc * 0.85, sc * 0.95);
-        dummy.updateMatrix();
         palmFrondInst.setMatrixAt(pCount, dummy.matrix);
         pCount++;
       }
@@ -421,7 +463,8 @@ export function createNaturalEnvironment(
 
     trunkInst.count = tCount;
     crownAInst.count = tCount;
-    crownBInst.count = tCount;
+    crownBInst.visible = !usingGlbIpe;
+    crownBInst.count = usingGlbIpe ? 0 : tCount;
     palmTrunkInst.count = pCount;
     palmFrondInst.count = pCount;
 
@@ -434,6 +477,63 @@ export function createNaturalEnvironment(
   };
 
   syncVegetationForTiles(initialTiles);
+
+  if (assetManager) {
+    const ipeUrl = LOCAL_ASSET_MANIFEST.vegetation.ipe;
+    if (assetManager.hasRegisteredAsset(ipeUrl)) {
+      void assetManager.loadGltf('veg_ipe', ipeUrl).then((loaded) => {
+        if (!loaded) return;
+        const barkG = extractFirstMeshGeoByMatName(loaded.scene, 'mat_bark');
+        const canopyG = extractFirstMeshGeoByMatName(loaded.scene, 'mat_canopy');
+        assetManager.releaseInstance(loaded.scene);
+        if (envDisposed) {
+          barkG?.dispose();
+          canopyG?.dispose();
+          return;
+        }
+        if (barkG && canopyG) {
+          trunkGeo.dispose();
+          crownGeoA.dispose();
+          trunkGeo = barkG;
+          crownGeoA = canopyG;
+          trunkInst.geometry = barkG;
+          crownAInst.geometry = canopyG;
+          usingGlbIpe = true;
+          syncVegetationForTiles(lastSyncedTiles);
+        } else {
+          barkG?.dispose();
+          canopyG?.dispose();
+        }
+      });
+    }
+
+    const palmUrl = LOCAL_ASSET_MANIFEST.vegetation.palm;
+    if (assetManager.hasRegisteredAsset(palmUrl)) {
+      void assetManager.loadGltf('veg_palm', palmUrl).then((loaded) => {
+        if (!loaded) return;
+        const pTrunkG = extractFirstMeshGeoByMatName(loaded.scene, 'mat_palm_trunk');
+        const pFrondG = extractFirstMeshGeoByMatName(loaded.scene, 'mat_palm_frond');
+        assetManager.releaseInstance(loaded.scene);
+        if (envDisposed) {
+          pTrunkG?.dispose();
+          pFrondG?.dispose();
+          return;
+        }
+        if (pTrunkG && pFrondG) {
+          palmTrunkGeo.dispose();
+          palmFrondGeo.dispose();
+          palmTrunkGeo = pTrunkG;
+          palmFrondGeo = pFrondG;
+          palmTrunkInst.geometry = pTrunkG;
+          palmFrondInst.geometry = pFrondG;
+          syncVegetationForTiles(lastSyncedTiles);
+        } else {
+          pTrunkG?.dispose();
+          pFrondG?.dispose();
+        }
+      });
+    }
+  }
 
   const zenithDay = new THREE.Color(0x3a7bc8);
   const zenithSunset = new THREE.Color(0x4b4275);
@@ -483,6 +583,7 @@ export function createNaturalEnvironment(
     syncVegetationForTiles,
     update,
     dispose: () => {
+      envDisposed = true;
       [
         skyDome,
         bayMesh,
@@ -503,6 +604,7 @@ export function createNaturalEnvironment(
       trunkGeo.dispose();
       crownGeoA.dispose();
       crownGeoB.dispose();
+      palmTrunkGeo.dispose();
       palmFrondGeo.dispose();
       rockGeo.dispose();
       barkMat.dispose();

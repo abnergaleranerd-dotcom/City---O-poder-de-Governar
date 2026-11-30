@@ -7,6 +7,7 @@ import {
 } from '../../types/game';
 import { computeBuildingAccess, tileKey } from '../navigation/obstacleSystem';
 import { UrbanNavigationCache } from '../navigation/routeCache';
+import { smoothVehicleCornerPath, wouldVehicleOverlapAny } from '../navigation/spatialSafety';
 import { WORLD_SCALE } from '../worldScale';
 
 const COMMUTER_COLORS = [0x334155, 0x475569, 0x1e40af, 0x0f766e, 0x991b1b, 0x78350f, 0xd97706, 0xe2e8f0];
@@ -62,11 +63,12 @@ export function spawnPurposefulVehicle(
   tiles: TileData[],
   navCache: UrbanNavigationCache,
   seedHint: number,
+  existingVehicles: RoadVehicleSim[] = [],
 ): RoadVehicleSim | null {
   const { origins, destinations } = pickVehicleEndpointTiles(tiles, role);
   if (origins.length === 0 || destinations.length === 0) return null;
 
-  for (let attempt = 0; attempt < 6; attempt++) {
+  for (let attempt = 0; attempt < 10; attempt++) {
     const oKey = origins[(seedHint + attempt * 5) % origins.length];
     const dKey = destinations[(seedHint * 3 + attempt * 7 + 1) % destinations.length];
     if (oKey === dKey) continue;
@@ -74,8 +76,9 @@ export function spawnPurposefulVehicle(
     const route = navCache.getRoadPath(oKey, dKey);
     if (!route.found || route.points.length < 2) continue;
 
-    const p0 = route.points[0];
-    const p1 = route.points[1];
+    const smoothPoints = smoothVehicleCornerPath(route.points);
+    const p0 = smoothPoints[0];
+    const p1 = smoothPoints[1];
     const yaw = Math.atan2(p1.x - p0.x, p1.z - p0.z);
 
     let color = COMMUTER_COLORS[seedHint % COMMUTER_COLORS.length];
@@ -94,7 +97,7 @@ export function spawnPurposefulVehicle(
       maxSpeed = WORLD_SCALE.vehicleSpeedsTile.emergencyMax;
     }
 
-    return {
+    const candidate: RoadVehicleSim = {
       id,
       role,
       color,
@@ -108,13 +111,19 @@ export function spawnPurposefulVehicle(
       maxSpeed,
       originTileKey: oKey,
       destTileKey: dKey,
-      path: route.points,
+      path: smoothPoints,
       pathIndex: 1,
       waitingAtSignal: false,
       waitingForCrosswalk: false,
       braking: false,
       stoppedTime: 0,
     };
+
+    if (existingVehicles.length > 0 && wouldVehicleOverlapAny(candidate, existingVehicles, 0.08, 0.02)) {
+      continue;
+    }
+
+    return candidate;
   }
   return null;
 }
@@ -150,11 +159,12 @@ export function dispatchEmergencyIfNeeded(
     const route = navCache.getRoadPath(stKey, tgKey);
     if (!route.found || route.points.length < 2) return;
 
+    const smoothPoints = smoothVehicleCornerPath(route.points);
     const vehicleId = `emg_${kind}_${Date.now().toString(36).slice(-4)}`;
-    const p0 = route.points[0];
-    const p1 = route.points[1];
+    const p0 = smoothPoints[0];
+    const p1 = smoothPoints[1];
     const yaw = Math.atan2(p1.x - p0.x, p1.z - p0.z);
-    vehicles.push({
+    const candidate: RoadVehicleSim = {
       id: vehicleId,
       role: kind,
       color: kind === 'fire' ? 0xdc2626 : kind === 'ambulance' ? 0xf8fafc : 0x1e293b,
@@ -168,7 +178,7 @@ export function dispatchEmergencyIfNeeded(
       maxSpeed: WORLD_SCALE.vehicleSpeedsTile.emergencyMax,
       originTileKey: stKey,
       destTileKey: tgKey,
-      path: route.points,
+      path: smoothPoints,
       pathIndex: 1,
       waitingAtSignal: false,
       waitingForCrosswalk: false,
@@ -176,7 +186,10 @@ export function dispatchEmergencyIfNeeded(
       stoppedTime: 0,
       incidentTileKey: tgKey,
       returningToBase: false,
-    });
+    };
+    if (wouldVehicleOverlapAny(candidate, vehicles, 0.05, 0.015)) return;
+
+    vehicles.push(candidate);
 
     dispatches.push({
       id: `disp_${vehicleId}`,

@@ -89,7 +89,7 @@ export class UrbanNavigationCache {
         const isLast = i === c.path.length - 1;
         const swept = sweepSegmentCapsule(this.worldRegistry, tiles, prevX, prevZ, wp.x, wp.z, r, {
           allowedBuildingId: isLast ? c.targetBuildingId : null,
-          allowedBenchBuildingId: isLast && c.occupiedSpotId ? c.targetBuildingId : null,
+          allowedSpotId: isLast ? c.occupiedSpotId : null,
         });
         if (swept.hit) {
           broken = true;
