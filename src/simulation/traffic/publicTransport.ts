@@ -57,6 +57,7 @@ export function stepPublicTransport(
   vehicles: RoadVehicleSim[],
   citizens: CitizenAgent[],
   navCache: UrbanNavigationCache,
+  admit: (vehicle: RoadVehicleSim) => boolean = () => true,
 ): void {
   if (lines.length === 0) return;
 
@@ -88,7 +89,7 @@ export function stepPublicTransport(
       const destKey = line.stopTileKeys[1];
       const route = navCache.getRoadPath(originKey, destKey);
       if (route.found && route.points.length > 0) {
-        const smoothPoints = smoothVehicleCornerPath(route.points);
+        const smoothPoints = smoothVehicleCornerPath(route.points, 'bus');
         const startPt = smoothPoints[0];
         const nextPt = smoothPoints[1] ?? startPt;
         const yaw = Math.atan2(nextPt.x - startPt.x, nextPt.z - startPt.z);
@@ -116,7 +117,7 @@ export function stepPublicTransport(
           passengerIds: [],
           passengerCapacity: 18,
         };
-        if (!wouldVehicleOverlapAny(bus, vehicles, 0.08, 0.02)) {
+        if (!wouldVehicleOverlapAny(bus, vehicles, 0.08, 0.02) && admit(bus)) {
           vehicles.push(bus);
           line.activeBusIds.push(bus.id);
         }

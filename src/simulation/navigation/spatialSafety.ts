@@ -435,10 +435,11 @@ export function hasForwardVehicleConflict(
 /**
  * Smooths 90-degree corners in a road tile path so vehicles curve around intersections
  * without sharp snapping or clipping corners.
- * All inserted intermediate points remain within ±0.35 tiles of the corner tile center,
+ * All inserted intermediate points remain within ±0.44 tiles of the corner tile center,
  * so `tileKey(Math.round(pt.x), Math.round(pt.z))` still resolves to the corner road node.
  */
-export function smoothVehicleCornerPath(points: PathPoint[]): PathPoint[] {
+export function smoothVehicleCornerPath(points: PathPoint[], role?: RoadVehicleSim['role']): PathPoint[] {
+  const radius = role === 'bus' || role === 'cargo' || role === 'fire' ? 0.44 : 0.32;
   if (points.length < 3) return points;
   const out: PathPoint[] = [points[0]];
   for (let i = 1; i < points.length - 1; i++) {
@@ -456,7 +457,7 @@ export function smoothVehicleCornerPath(points: PathPoint[]): PathPoint[] {
     if (inLen > 0.2 && outLen > 0.2) {
       const dot = (inDx * outDx + inDz * outDz) / (inLen * outLen);
       if (dot < 0.55) {
-        const pull = Math.min(0.32, inLen * 0.34, outLen * 0.34);
+        const pull = Math.min(radius, inLen * 0.44, outLen * 0.44);
         const ax = curr.x - (inDx / inLen) * pull;
         const az = curr.z - (inDz / inLen) * pull;
         const bx = curr.x + (outDx / outLen) * pull;
@@ -483,6 +484,7 @@ export interface IntersectionReservation {
   dirX: number;
   dirZ: number;
   reservedAtSim: number;
+  entered?: boolean;
 }
 
 export type IntersectionReservationMap = Map<string, IntersectionReservation>;
@@ -518,7 +520,11 @@ export function reconcileIntersectionReservations(
     const tx = Number(txStr);
     const tz = Number(tzStr);
     const dist = Math.hypot(v.x - tx, v.z - tz);
-    if (dist > 0.72 || simTime - res.reservedAtSim > 8.0) {
+    const occupiesJunction = testObbOverlap(getVehicleObb(v), {
+      x: tx, z: tz, halfW: 0.32, halfD: 0.32, rotationRad: 0,
+    }).overlap;
+    if (occupiesJunction) res.entered = true;
+    if ((res.entered && !occupiesJunction) || (!res.entered && (dist > 1.4 || simTime - res.reservedAtSim > 10))) {
       reservations.delete(key);
     }
   }
@@ -544,13 +550,8 @@ export function tryReserveIntersection(
       dirX,
       dirZ,
       reservedAtSim: existing?.vehicleId === vehicle.id ? existing.reservedAtSim : simTime,
+      entered: existing?.vehicleId === vehicle.id ? existing.entered : false,
     });
-    return true;
-  }
-
-  // Allow compatible parallel flow through the same multi-lane tile if same heading
-  const headingDot = existing.dirX * dirX + existing.dirZ * dirZ;
-  if (headingDot > 0.85) {
     return true;
   }
 

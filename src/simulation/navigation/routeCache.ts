@@ -151,15 +151,15 @@ export class UrbanNavigationCache {
     return res;
   }
 
-  public getRoadPath(startTileKey: string, goalTileKey: string): PathResult {
-    const key = `${startTileKey}->${goalTileKey}`;
+  public getRoadPath(startTileKey: string, goalTileKey: string, avoidFirstNeighbor?: string): PathResult {
+    const key = `${startTileKey}->${goalTileKey}:${avoidFirstNeighbor ?? ''}`;
     const hit = this.roadRouteCache.get(key);
     if (hit) {
       this.roadRouteCache.delete(key);
       this.roadRouteCache.set(key, hit);
       return hit;
     }
-    const res = findRoadPath(this.roadGraph, startTileKey, goalTileKey);
+    const res = findRoadPath(this.roadGraph, startTileKey, goalTileKey, undefined, avoidFirstNeighbor);
     if (this.roadRouteCache.size >= MAX_CACHED_ROUTES) {
       const oldest = this.roadRouteCache.keys().next().value;
       if (oldest) this.roadRouteCache.delete(oldest);

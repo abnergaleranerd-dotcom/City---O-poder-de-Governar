@@ -64,6 +64,7 @@ export function spawnPurposefulVehicle(
   navCache: UrbanNavigationCache,
   seedHint: number,
   existingVehicles: RoadVehicleSim[] = [],
+  admit: (vehicle: RoadVehicleSim) => boolean = () => true,
 ): RoadVehicleSim | null {
   const { origins, destinations } = pickVehicleEndpointTiles(tiles, role);
   if (origins.length === 0 || destinations.length === 0) return null;
@@ -76,7 +77,7 @@ export function spawnPurposefulVehicle(
     const route = navCache.getRoadPath(oKey, dKey);
     if (!route.found || route.points.length < 2) continue;
 
-    const smoothPoints = smoothVehicleCornerPath(route.points);
+    const smoothPoints = smoothVehicleCornerPath(route.points, role);
     const p0 = smoothPoints[0];
     const p1 = smoothPoints[1];
     const yaw = Math.atan2(p1.x - p0.x, p1.z - p0.z);
@@ -123,7 +124,7 @@ export function spawnPurposefulVehicle(
       continue;
     }
 
-    return candidate;
+    if (admit(candidate)) return candidate;
   }
   return null;
 }
@@ -133,6 +134,7 @@ export function dispatchEmergencyIfNeeded(
   vehicles: RoadVehicleSim[],
   dispatches: EmergencyDispatch[],
   navCache: UrbanNavigationCache,
+  admit: (vehicle: RoadVehicleSim) => boolean = () => true,
 ): void {
   if (dispatches.length >= 2) return;
 
@@ -159,7 +161,7 @@ export function dispatchEmergencyIfNeeded(
     const route = navCache.getRoadPath(stKey, tgKey);
     if (!route.found || route.points.length < 2) return;
 
-    const smoothPoints = smoothVehicleCornerPath(route.points);
+    const smoothPoints = smoothVehicleCornerPath(route.points, kind);
     const vehicleId = `emg_${kind}_${Date.now().toString(36).slice(-4)}`;
     const p0 = smoothPoints[0];
     const p1 = smoothPoints[1];
@@ -189,6 +191,7 @@ export function dispatchEmergencyIfNeeded(
     };
     if (wouldVehicleOverlapAny(candidate, vehicles, 0.05, 0.015)) return;
 
+    if (!admit(candidate)) return;
     vehicles.push(candidate);
 
     dispatches.push({

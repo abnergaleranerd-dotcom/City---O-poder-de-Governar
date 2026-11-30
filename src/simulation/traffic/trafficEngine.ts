@@ -23,6 +23,10 @@ import { buildTransitLines, stepPublicTransport } from './publicTransport';
 import { getSignalAspectForDirection, reconcileTrafficSignals, stepTrafficSignals } from './trafficSignals';
 import { dispatchEmergencyIfNeeded, spawnPurposefulVehicle } from './vehicleRoutes';
 
+// Keep the front of the longest vehicle clear of the turn, including braking distance.
+const JUNCTION_STOP_DISTANCE = 1.06;
+const JUNCTION_REQUEST_DISTANCE = JUNCTION_STOP_DISTANCE + 0.08;
+
 function lerpAngle(current: number, target: number, t: number): number {
   let diff = ((target - current + Math.PI) % (Math.PI * 2)) - Math.PI;
   if (diff < -Math.PI) diff += Math.PI * 2;
@@ -89,23 +93,33 @@ export function stepTrafficEngine(
     Math.max(4, Math.round((roadCount * 0.22 + citizens.length * 0.1) * timeConfig.trafficIntensity)),
   );
 
-  // Maintain bus line & spawn purposeful vehicles up to desiredCount without overlapping
-  stepPublicTransport(state.transitLines, state.vehicles, citizens, navCache);
-  dispatchEmergencyIfNeeded(tiles, state.vehicles, state.dispatches, navCache);
+  reconcileIntersectionReservations(state.reservedIntersections, state.vehicles, state.simTime);
+
+  // A vehicle spawning at a stop or depot inside a junction needs the same
+  // clearance as traffic entering from an adjacent tile.
+  const admit = (vehicle: RoadVehicleSim) => tryReserveIntersection(
+    state.reservedIntersections,
+    vehicle.originTileKey,
+    vehicle,
+    Math.sin(vehicle.yaw),
+    Math.cos(vehicle.yaw),
+    roadGraph.nodes,
+    state.simTime,
+  );
+  stepPublicTransport(state.transitLines, state.vehicles, citizens, navCache, admit);
+  dispatchEmergencyIfNeeded(tiles, state.vehicles, state.dispatches, navCache, admit);
 
   let guard = 0;
   while (state.vehicles.length < desiredCount && guard < 8) {
     guard++;
     const idx = state.spawnCursor++;
     const role = idx % 5 === 0 ? 'cargo' : idx % 11 === 0 ? 'police' : 'commuter';
-    const v = spawnPurposefulVehicle(`veh_${idx}`, role, tiles, navCache, idx, state.vehicles);
+    const v = spawnPurposefulVehicle(`veh_${idx}`, role, tiles, navCache, idx, state.vehicles, admit);
     if (v) state.vehicles.push(v);
   }
   if (state.vehicles.length > desiredCount + 4) {
     state.vehicles = state.vehicles.filter((v, i) => v.role !== 'commuter' || i < desiredCount);
   }
-
-  reconcileIntersectionReservations(state.reservedIntersections, state.vehicles, state.simTime);
 
   if (physicalDt <= 0) return;
 
@@ -121,16 +135,29 @@ export function stepTrafficEngine(
 
     // Verify current road node or next waypoint is still valid road (never teleport off-road)
     if (!v.path || v.path.length < 2 || v.pathIndex >= v.path.length) {
+      let approachKey: string | undefined;
+      for (let i = (v.path?.length ?? 0) - 2; i >= 0; i--) {
+        const point = v.path[i];
+        const key = tileKey(Math.round(point.x), Math.round(point.z));
+        if (key !== currentRoadKey) {
+          approachKey = key;
+          break;
+        }
+      }
+      const continueRoute = (destination: string) => {
+        const route = navCache.getRoadPath(currentRoadKey, destination, approachKey);
+        return route.found ? route : navCache.getRoadPath(currentRoadKey, destination);
+      };
       if (v.role === 'bus' && v.lineId) {
         const line = state.transitLines.find((l) => l.id === v.lineId);
         if (line && line.stopTileKeys.length >= 2) {
           const curIdx = Math.max(0, line.stopTileKeys.indexOf(v.destTileKey));
           const nextIdx = (curIdx + 1) % line.stopTileKeys.length;
-          const nextRoute = navCache.getRoadPath(v.destTileKey, line.stopTileKeys[nextIdx]);
+          const nextRoute = continueRoute(line.stopTileKeys[nextIdx]);
           if (nextRoute.found && nextRoute.points.length >= 2) {
             v.originTileKey = v.destTileKey;
             v.destTileKey = line.stopTileKeys[nextIdx];
-            v.path = smoothVehicleCornerPath(nextRoute.points);
+            v.path = smoothVehicleCornerPath(nextRoute.points, v.role);
             v.pathIndex = 1;
             surviving.push(v);
             continue;
@@ -143,10 +170,10 @@ export function stepTrafficEngine(
         if (disp && !v.returningToBase) {
           disp.status = 'returning';
           v.returningToBase = true;
-          const retRoute = navCache.getRoadPath(v.destTileKey, v.originTileKey);
+          const retRoute = continueRoute(v.originTileKey);
           if (retRoute.found && retRoute.points.length >= 2) {
             v.destTileKey = v.originTileKey;
-            v.path = smoothVehicleCornerPath(retRoute.points);
+            v.path = smoothVehicleCornerPath(retRoute.points, v.role);
             v.pathIndex = 1;
             surviving.push(v);
             continue;
@@ -157,27 +184,21 @@ export function stepTrafficEngine(
         continue;
       }
 
-      const nextTrip = navCache.getRoadPath(v.destTileKey, v.originTileKey);
-      if (nextTrip.found && nextTrip.points.length >= 2) {
-        const prevOrigin = v.originTileKey;
-        v.originTileKey = v.destTileKey;
-        v.destTileKey = prevOrigin;
-        v.path = smoothVehicleCornerPath(nextTrip.points);
-        v.pathIndex = 1;
-        surviving.push(v);
-      } else {
-        releaseVehicleIntersectionReservations(state.reservedIntersections, v.id);
-      }
+      // A delivery or commute finishes when it reaches its destination. The
+      // traffic pool generates new trips without an in-place U-turn here.
+      releaseVehicleIntersectionReservations(state.reservedIntersections, v.id);
       continue;
     }
 
-    const wp = v.path[v.pathIndex];
-    const wpKey = tileKey(Math.round(wp.x), Math.round(wp.z));
+    let wp = v.path[v.pathIndex];
+    let wpKey = tileKey(Math.round(wp.x), Math.round(wp.z));
     if (!roadGraph.nodes.has(wpKey)) {
       const reroute = navCache.getRoadPath(currentRoadKey, v.destTileKey);
       if (reroute.found && reroute.points.length >= 2) {
-        v.path = smoothVehicleCornerPath(reroute.points);
+        v.path = smoothVehicleCornerPath(reroute.points, v.role);
         v.pathIndex = 1;
+        wp = v.path[v.pathIndex];
+        wpKey = tileKey(Math.round(wp.x), Math.round(wp.z));
       } else {
         v.speed = 0;
         v.braking = true;
@@ -192,7 +213,7 @@ export function stepTrafficEngine(
     const dz = wp.z - v.z;
     const distToWp = Math.hypot(dx, dz);
 
-    if (distToWp < 0.12) {
+    if (distToWp < 0.025) {
       v.pathIndex += 1;
       surviving.push(v);
       continue;
@@ -201,60 +222,35 @@ export function stepTrafficEngine(
     const dirX = dx / distToWp;
     const dirZ = dz / distToWp;
 
-    // 0. Dynamic intersection reservation: keep current intersection reserved & reserve upcoming intersection before entry
-    const curNode = roadGraph.nodes.get(currentRoadKey);
-    if (curNode?.isIntersection) {
-      tryReserveIntersection(
-        state.reservedIntersections,
-        currentRoadKey,
-        v,
-        dirX,
-        dirZ,
-        roadGraph.nodes,
-        state.simTime,
-      );
-    }
-
-    let mustYieldIntersection = false;
-    let upcomingIntKey: string | undefined;
-    for (let wi = v.pathIndex; wi < Math.min(v.path.length, v.pathIndex + 4); wi++) {
-      const lookWp = v.path[wi];
-      const lk = tileKey(Math.round(lookWp.x), Math.round(lookWp.z));
-      const ln = roadGraph.nodes.get(lk);
-      if (ln?.isIntersection) {
-        const distCenter = Math.hypot(ln.x - v.x, ln.z - v.z);
-        if (lk !== currentRoadKey && distCenter < 0.94) {
-          upcomingIntKey = lk;
-          const granted = tryReserveIntersection(
-            state.reservedIntersections,
-            lk,
-            v,
-            dirX,
-            dirZ,
-            roadGraph.nodes,
-            state.simTime,
-          );
-          if (!granted && distCenter > 0.42) {
-            mustYieldIntersection = true;
-          }
-          break;
-        }
+    // A junction belongs to one vehicle until its rear clears the turn. A granted
+    // crossing is committed: a light changing during the maneuver must not stop it inside.
+    let committed = false;
+    for (const reservation of state.reservedIntersections.values()) {
+      if (reservation.vehicleId === v.id) {
+        committed = true;
+        break;
       }
     }
-    releaseVehicleIntersectionReservations(
-      state.reservedIntersections,
-      v.id,
-      curNode?.isIntersection ? currentRoadKey : upcomingIntKey,
-    );
-
-    // 1. Check traffic signal ahead (emergencies ignore red with caution)
+    let mustYieldIntersection = false;
     let mustStopSignal = false;
-    const nextNode = roadGraph.nodes.get(wpKey);
-    if (nextNode?.isSignalized && distToWp < 0.72 && distToWp > 0.25 && v.role !== 'ambulance' && v.role !== 'fire') {
-      const sig = signalMap.get(wpKey);
-      const aspect = getSignalAspectForDirection(sig, dirX, dirZ);
-      if (aspect === 'red' || (aspect === 'yellow' && distToWp > 0.42)) {
-        mustStopSignal = true;
+    if (!committed) {
+      for (let wi = v.pathIndex; wi < v.path.length; wi++) {
+        const look = v.path[wi];
+        if (Math.hypot(look.x - v.x, look.z - v.z) > 1.8) break;
+        const key = tileKey(Math.round(look.x),Math.round(look.z));
+        const node = roadGraph.nodes.get(key);
+        if (!node?.isIntersection) continue;
+        const distance = Math.hypot(node.x - v.x, node.z - v.z);
+        if (distance > JUNCTION_REQUEST_DISTANCE) break;
+        const aspect = getSignalAspectForDirection(signalMap.get(key), dirX, dirZ);
+        const emergency = v.role === 'ambulance' || v.role === 'fire';
+        const red = node.isSignalized && !emergency && aspect !== 'green' && distance > 0.5;
+        mustStopSignal = red && distance <= JUNCTION_STOP_DISTANCE;
+        if (!red) {
+          committed = tryReserveIntersection(state.reservedIntersections, key, v, dirX, dirZ, roadGraph.nodes, state.simTime);
+          mustYieldIntersection = !committed && distance <= JUNCTION_STOP_DISTANCE;
+        }
+        break;
       }
     }
 
@@ -275,28 +271,15 @@ export function stepTrafficEngine(
     }
 
     // 3. Maintain safe OBB SAT following gap & cross-traffic bumper separation
-    let mustBrakeAhead = hasForwardVehicleConflict(v, dirX, dirZ, state.vehicles, 0.21);
-    if (!mustBrakeAhead) {
-      for (let i = 0; i < state.vehicles.length; i++) {
-        const other = state.vehicles[i];
-        if (other.id === v.id) continue;
-        const ox = other.x - v.x;
-        const oz = other.z - v.z;
-        const oDist = Math.hypot(ox, oz);
-        if (oDist < 0.78 && ox * dirX + oz * dirZ > 0.15) {
-          const sameHeading = Math.cos(other.yaw - v.yaw) > 0.55;
-          if (sameHeading) {
-            mustBrakeAhead = true;
-            break;
-          }
-        }
-      }
-    }
+    // Inside a reserved maneuver use the exact proposed body below instead of
+    // an oversized forward probe that also sees cars waiting outside the junction.
+    const mustBrakeAhead = !committed && hasForwardVehicleConflict(v, dirX, dirZ, state.vehicles, 0.16);
 
     v.waitingAtSignal = mustStopSignal || mustYieldIntersection;
     v.waitingForCrosswalk = mustYieldPed;
     v.braking = mustStopSignal || mustYieldIntersection || mustYieldPed || mustBrakeAhead;
 
+    const nextNode = roadGraph.nodes.get(wpKey);
     const roadLimit = nextNode?.speedLimit ?? WORLD_SCALE.vehicleSpeedsTile.ruaLimit;
     let cornerFactor = 1.0;
     const nextWp = v.path[v.pathIndex + 1];
@@ -318,12 +301,6 @@ export function stepTrafficEngine(
       v.speed = Math.min(targetSpeed, v.speed + accel * physicalDt);
     } else {
       v.speed = Math.max(targetSpeed, v.speed - accel * physicalDt);
-    }
-
-    if (v.speed < 0.02) {
-      v.stoppedTime += physicalDt;
-    } else {
-      v.stoppedTime = 0;
     }
 
     const moveStep = Math.min(distToWp, v.speed * physicalDt);
@@ -362,13 +339,13 @@ export function stepTrafficEngine(
     ) {
       v.speed = 0;
       v.braking = true;
-      v.stoppedTime += physicalDt;
     } else {
       v.x = candX;
       v.z = candZ;
       v.yaw = candYaw;
     }
 
+    v.stoppedTime = v.speed < 0.02 ? v.stoppedTime + physicalDt : 0;
     surviving.push(v);
   }
 

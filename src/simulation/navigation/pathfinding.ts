@@ -141,6 +141,7 @@ export function findRoadPath(
   startKey: string,
   goalKey: string,
   maxIterations = 1200,
+  avoidFirstNeighbor?: string,
 ): PathResult {
   const start = graph.nodes.get(startKey);
   const goal = graph.nodes.get(goalKey);
@@ -196,7 +197,7 @@ export function findRoadPath(
     const baseG = gScore.get(current.id) ?? Infinity;
 
     for (const nbKey of node.neighbors) {
-      if (closed.has(nbKey)) continue;
+      if (closed.has(nbKey) || (current.id === startKey && nbKey === avoidFirstNeighbor)) continue;
       const nb = graph.nodes.get(nbKey);
       if (!nb) continue;
       // Prefer avenues over local streets slightly
