@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { useGameStore } from '../src/store/useGameStore';
 import { UrbanNavigationCache } from '../src/simulation/navigation/routeCache';
 import { getVehicleObb, testObbOverlap } from '../src/simulation/navigation/spatialSafety';
 import { createInitialTiles } from '../src/simulation/cityGenerator';
@@ -43,4 +44,37 @@ test('Ônibus completam voltas e caminhões chegam ao destino sem colisões no t
 
   assert.ok(busLegs >= 12, `O ônibus percorreu apenas ${busLegs} trechos`);
   assert.ok(completedDeliveries.size >= 5, `Apenas ${completedDeliveries.size} entregas foram concluídas`);
+});
+
+test('Ônibus mantém o circuito na cidade inicial com pedestres ativos', () => {
+  const originalRandom = Math.random;
+  let seed = 1;
+  Math.random = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 2 ** 32;
+  };
+
+  try {
+    useGameStore.getState().startNewCity();
+    let previousBusDestination: string | undefined;
+    let busLegs = 0;
+
+    for (let frame = 0; frame < 3600; frame++) {
+      const state = useGameStore.getState();
+      if (state.activeEvent) state.resolveEventChoice(state.activeEvent.choices[0].id);
+      state.advanceSimulation(0.05);
+
+      const bus = useGameStore.getState().vehicles.find(vehicle => vehicle.role === 'bus');
+      if (!bus) continue;
+      assert.ok(bus.stoppedTime < 32, `O ônibus travou na cidade com pedestres no quadro ${frame}`);
+      if (bus.destTileKey !== previousBusDestination) {
+        previousBusDestination = bus.destTileKey;
+        busLegs++;
+      }
+    }
+
+    assert.ok(busLegs >= 5, `O ônibus percorreu apenas ${busLegs} trechos com pedestres ativos`);
+  } finally {
+    Math.random = originalRandom;
+  }
 });

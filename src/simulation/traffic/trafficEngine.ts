@@ -10,7 +10,10 @@ import {
 import { tileKey } from '../navigation/obstacleSystem';
 import { UrbanNavigationCache } from '../navigation/routeCache';
 import {
+  getVehicleObb,
+  getVehiclePedestrianProbe,
   hasForwardVehicleConflict,
+  testObbVsCircle,
   IntersectionReservationMap,
   reconcileIntersectionReservations,
   releaseVehicleIntersectionReservations,
@@ -41,6 +44,7 @@ export interface TrafficSystemState {
   reservedIntersections: IntersectionReservationMap;
   simTime: number;
   spawnCursor: number;
+  nextGridlockRecoveryAt?: number;
 }
 
 export function createInitialTrafficState(): TrafficSystemState {
@@ -254,21 +258,13 @@ export function stepTrafficEngine(
       }
     }
 
-    // 2. Yield for pedestrians in or entering the forward street corridor ahead
-    let mustYieldPed = false;
-    for (let i = 0; i < citizens.length; i++) {
-      const ped = citizens[i];
-      if (ped.insideBuildingId) continue;
-      const px = ped.x - v.x;
-      const pz = ped.z - v.z;
-      const pDist = Math.hypot(px, pz);
-      const forwardDot = px * dirX + pz * dirZ;
-      const lateralDist = Math.abs(px * dirZ - pz * dirX);
-      if (pDist < 0.88 && forwardDot > 0.08 && lateralDist < 0.36) {
-        mustYieldPed = true;
-        break;
-      }
-    }
+    // Yield in the actual lane, using the same offset and dimensions as
+    // rendering and vehicle collisions.
+    const pedestrianRadius = WORLD_SCALE.pedestrianBodyRadiusTile;
+    const forwardBody = getVehiclePedestrianProbe(v);
+    const mustYieldPed = citizens.some(ped => !ped.insideBuildingId &&
+      Math.abs(ped.x - forwardBody.x) < 1.15 && Math.abs(ped.z - forwardBody.z) < 1.15 &&
+      testObbVsCircle(forwardBody, ped.x, ped.z, pedestrianRadius).overlap);
 
     // 3. Maintain safe OBB SAT following gap & cross-traffic bumper separation
     // Inside a reserved maneuver use the exact proposed body below instead of
@@ -314,9 +310,14 @@ export function stepTrafficEngine(
     }
     const candYaw = lerpAngle(v.yaw, desiredYaw, physicalDt * 8.5);
 
+    const candidate = { ...v, x: candX, z: candZ, yaw: candYaw };
+    const candidateBody = getVehicleObb(candidate);
+    const pedestrianAtCandidate = citizens.some(ped => !ped.insideBuildingId &&
+      Math.abs(ped.x - candidateBody.x) < 0.8 && Math.abs(ped.z - candidateBody.z) < 0.8 &&
+      testObbVsCircle(candidateBody, ped.x, ped.z, pedestrianRadius).overlap);
     const currentlyOverlapping = wouldVehicleOverlapAny(v, state.vehicles, 0.0, 0.0);
     const candOverlapping = wouldVehicleOverlapAny(
-      { ...v, x: candX, z: candZ, yaw: candYaw },
+      candidate,
       state.vehicles,
       0.012,
       0.004,
@@ -334,7 +335,7 @@ export function stepTrafficEngine(
     }
 
     if (
-      (!currentlyOverlapping && candOverlapping) ||
+      pedestrianAtCandidate || (!currentlyOverlapping && candOverlapping) ||
       (currentlyOverlapping && candOverlapping && minDistCand <= minDistNow + 0.0005)
     ) {
       v.speed = 0;
@@ -345,9 +346,31 @@ export function stepTrafficEngine(
       v.yaw = candYaw;
     }
 
+    v.waitingForCrosswalk ||= pedestrianAtCandidate;
     v.stoppedTime = v.speed < 0.02 ? v.stoppedTime + physicalDt : 0;
     surviving.push(v);
   }
 
+  // A queue that survives an entire signal cycle may be a physical gridlock.
+  // Replan one ambient trip by returning it to the spawn pool. Buses and active
+  // emergency dispatches keep their routes and passengers.
+  if (state.simTime >= (state.nextGridlockRecoveryAt ?? 0)) {
+    const blockedBus = surviving.find(v => v.role === 'bus' && v.stoppedTime > 32);
+    const stalled = surviving.filter(v => v.stoppedTime > 32);
+    const recoverable = stalled.filter(v =>
+      v.role !== 'bus' && v.role !== 'fire' && v.role !== 'ambulance' && !v.incidentTileKey &&
+      stalled.some(other => other !== v && Math.hypot(other.x - v.x, other.z - v.z) < 1.5));
+    const toReplan = recoverable.sort((a, b) => {
+      if (!blockedBus) return b.stoppedTime - a.stoppedTime;
+      return Math.hypot(a.x - blockedBus.x, a.z - blockedBus.z) -
+        Math.hypot(b.x - blockedBus.x, b.z - blockedBus.z);
+    })[0];
+    if (toReplan) {
+      releaseVehicleIntersectionReservations(state.reservedIntersections, toReplan.id);
+      state.nextGridlockRecoveryAt = state.simTime + 5;
+      state.vehicles = surviving.filter(v => v !== toReplan);
+      return;
+    }
+  }
   state.vehicles = surviving;
 }

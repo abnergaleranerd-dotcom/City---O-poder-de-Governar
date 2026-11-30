@@ -375,6 +375,17 @@ export function getVehicleObb(v: RoadVehicleSim, padWidth = 0, padLength = 0): O
   };
 }
 
+export function getVehiclePedestrianProbe(vehicle: RoadVehicleSim): Obb2D {
+  const body = getVehicleObb(vehicle);
+  const lookAhead = 0.22 + vehicle.speed * 0.3;
+  return {
+    ...body,
+    x: body.x + Math.sin(vehicle.yaw) * lookAhead / 2,
+    z: body.z + Math.cos(vehicle.yaw) * lookAhead / 2,
+    halfD: body.halfD + lookAhead / 2,
+  };
+}
+
 export function wouldVehicleOverlapAny(
   candidate: RoadVehicleSim,
   vehicles: RoadVehicleSim[],

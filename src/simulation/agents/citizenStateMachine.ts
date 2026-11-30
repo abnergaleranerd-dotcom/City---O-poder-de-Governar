@@ -11,12 +11,13 @@ import {
   RoadVehicleSim,
   TileData,
 } from '../../types/game';
-import { computeBuildingAccess } from '../navigation/obstacleSystem';
+import { computeBuildingAccess, tileKey } from '../navigation/obstacleSystem';
 import {
   findNearestPedestrianNode,
   isCrosswalkPoint,
 } from '../navigation/pedestrianGraph';
 import { smoothPedestrianPath } from '../navigation/pathfinding';
+import { getVehicleObb, getVehiclePedestrianProbe, testObbVsCircle } from '../navigation/spatialSafety';
 import { UrbanNavigationCache } from '../navigation/routeCache';
 import {
   findAvailableInteractionSpot,
@@ -568,6 +569,71 @@ export function stepCitizenBehaviorAndMotion(
   if (stepBenchSequence(c, registry, tiles, physicalDt, calendarHoursDelta)) {
     c.state = mapBehaviorToLegacyState(c.behaviorState ?? 'Socializing');
     return;
+  }
+
+  // A pedestrian already in the street may be blocked by the vehicle that
+  // is yielding to them. Walk back to a clear sidewalk before retrying their route.
+  const radius = WORLD_SCALE.pedestrianBodyRadiusTile;
+  const yieldingVehicle = !c.insideBuildingId && physicalDt > 0 &&
+    (c.movementState === 'waiting' || c.movementState === 'stopped' || c.blockedReason === 'Retornando à calçada')
+    ? vehicles.find(v => v.waitingForCrosswalk && v.stoppedTime > 0.5 &&
+      Math.hypot(v.x - c.x, v.z - c.z) < 0.85 &&
+      testObbVsCircle(getVehiclePedestrianProbe(v), c.x, c.z, radius + 0.13).overlap)
+    : undefined;
+  if (yieldingVehicle) {
+    const graph = navCache.pedestrianGraph;
+    const tileX = Math.round(c.x);
+    const tileZ = Math.round(c.z);
+    const body = getVehicleObb(yieldingVehicle);
+    const contact = testObbVsCircle(body, c.x, c.z, radius);
+    // If already touching a stationary vehicle, only permit walking away from
+    // its nearest edge. Keep all other vehicle and world collision checks.
+    const nearbyVehicles = contact.overlap ? vehicles.filter(v => v !== yieldingVehicle) : vehicles;
+    let refuge: PathPoint | undefined;
+    let refugeDistance = 0.85;
+    for (let dz = -1; dz <= 1; dz++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        for (const id of graph.tileNodes.get(tileKey(tileX + dx, tileZ + dz)) ?? []) {
+          const node = graph.nodes.get(id);
+          if (node?.kind !== 'sidewalk') continue;
+          const distance = Math.hypot(node.x - c.x, node.z - c.z);
+          if (distance >= refugeDistance) continue;
+          if (contact.overlap && (
+            (node.x - c.x) * contact.normalX + (node.z - c.z) * contact.normalZ <= 0 ||
+            testObbVsCircle(body, node.x, node.z, radius).overlap
+          )) continue;
+          if (!hasLineOfSight(registry, tiles, c.x, c.z, node.x, node.z, radius, { vehicles: nearbyVehicles })) continue;
+          refuge = node;
+          refugeDistance = distance;
+        }
+      }
+    }
+    if (refuge) {
+      const speed = metersToTile(1.25);
+      const fraction = refugeDistance > 1e-6 ? Math.min(1, speed * physicalDt / refugeDistance) : 1;
+      const nextX = c.x + (refuge.x - c.x) * fraction;
+      const nextZ = c.z + (refuge.z - c.z) * fraction;
+      const occupied = allCitizens.some(other =>
+        other.id !== c.id && !other.insideBuildingId &&
+        Math.hypot(nextX - other.x, nextZ - other.z) < radius * 2 &&
+        Math.hypot(nextX - other.x, nextZ - other.z) < Math.hypot(c.x - other.x, c.z - other.z));
+      if (!occupied) {
+        const yaw = Math.atan2(nextX - c.x, nextZ - c.z);
+        c.yaw = lerpAngle(c.yaw ?? yaw, yaw, physicalDt * 8.5);
+        c.x = c.lastValidX = nextX;
+        c.z = c.lastValidZ = nextZ;
+        c.path = [];
+        c.pathIndex = 0;
+        c.currentSpeed = speed;
+        c.behaviorState = 'WalkingToDestination';
+        c.movementState = 'walking';
+        c.animState = 'Walk';
+        c.decisionCooldown = fraction === 1 ? 0.15 : 0;
+        c.blockedReason = fraction === 1 ? undefined : 'Retornando à calçada';
+        c.state = mapBehaviorToLegacyState(c.behaviorState);
+        return;
+      }
+    }
   }
 
   // Check if current inside-building or stationary activity is still in progress

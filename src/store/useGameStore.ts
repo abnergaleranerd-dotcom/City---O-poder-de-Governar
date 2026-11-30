@@ -467,6 +467,7 @@ function buildLivingWorldRuntime(
   trafficSystemRuntime.dispatches = [];
   trafficSystemRuntime.reservedIntersections.clear();
   trafficSystemRuntime.simTime = 0;
+  trafficSystemRuntime.nextGridlockRecoveryAt = 0;
   stepTrafficEngine(trafficSystemRuntime, tiles, citizens, navCache, 0.05, timeConfig);
   const overlapReport = scanWorldPhysicalOverlaps(
     tiles,

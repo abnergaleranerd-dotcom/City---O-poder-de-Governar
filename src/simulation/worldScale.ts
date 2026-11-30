@@ -42,6 +42,7 @@ export const WORLD_SCALE = {
   childAvgHeightM: 1.28,
   pedestrianCollisionRadiusM: 0.72, // comfortable personal envelope (~0.06 tiles = 0.12u radius)
   pedestrianRadiusTile: 0.06,
+  pedestrianBodyRadiusTile: 0.042,
   pedestrianRadiusWorld: 0.12,
 
   // Architecture reference heights
