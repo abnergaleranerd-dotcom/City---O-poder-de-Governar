@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import {
   CitizenAgent,
   CitizenAnimState,
@@ -487,12 +488,14 @@ export function createTrafficAndCitizenSystem(
   const maxFarCitizens = 120;
 
   // --- 1. Multi-Part Sculpted Instanced Vehicles + Traffic Signals ---
-  const unitBox = new THREE.BoxGeometry(1, 1, 1);
+  const roundedDetailsGeo = new RoundedBoxGeometry(1, 1, 1, 1, 0.16);
+  const signalPostGeo = new THREE.CylinderGeometry(0.38, 0.5, 1, 8);
+  const signalLensGeo = new THREE.SphereGeometry(0.5, 8, 6);
   const sculptedBodyGeo = createSculptedVehicleBodyGeometry();
   const slopedCabGeo = createSlopedCabinGeometry();
-  const wheelGeo = new THREE.CylinderGeometry(1, 1, 1, 12);
+  const wheelGeo = new THREE.CylinderGeometry(1, 1, 1, 16);
   wheelGeo.rotateZ(Math.PI / 2);
-  const rimGeo = new THREE.CylinderGeometry(0.56, 0.56, 1.05, 10);
+  const rimGeo = new THREE.CylinderGeometry(0.56, 0.56, 1.05, 12);
   rimGeo.rotateZ(Math.PI / 2);
 
   const carPaintMat = new THREE.MeshPhysicalMaterial({
@@ -539,22 +542,18 @@ export function createTrafficAndCitizenSystem(
     roughness: 0.55,
     metalness: 0.4,
   });
-  const signalLensMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    emissive: new THREE.Color(0x22c55e),
-    emissiveIntensity: 1.4,
-    roughness: 0.2,
-  });
+  const signalLensMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
 
   const bodyInst = new THREE.InstancedMesh(sculptedBodyGeo, carPaintMat, maxVehicles);
   const cabInst = new THREE.InstancedMesh(slopedCabGeo, cabinGlassMat, maxVehicles);
   const wheelInst = new THREE.InstancedMesh(wheelGeo, tireMat, maxVehicles * 4);
   const rimInst = new THREE.InstancedMesh(rimGeo, rimMat, maxVehicles * 4);
-  const headLightInst = new THREE.InstancedMesh(unitBox, headlightMat, maxVehicles * 2);
-  const tailLightInst = new THREE.InstancedMesh(unitBox, taillightMat, maxVehicles * 2);
-  const beaconInst = new THREE.InstancedMesh(unitBox, beaconMat, maxVehicles);
-  const signalPoleInst = new THREE.InstancedMesh(unitBox, signalPoleMat, maxSignals * 2);
-  const signalLensInst = new THREE.InstancedMesh(unitBox, signalLensMat, maxSignals * 2);
+  const headLightInst = new THREE.InstancedMesh(roundedDetailsGeo, headlightMat, maxVehicles * 2);
+  const tailLightInst = new THREE.InstancedMesh(roundedDetailsGeo, taillightMat, maxVehicles * 2);
+  const beaconInst = new THREE.InstancedMesh(roundedDetailsGeo, beaconMat, maxVehicles);
+  const signalPoleInst = new THREE.InstancedMesh(signalPostGeo, signalPoleMat, maxSignals * 2);
+  const signalHousingInst = new THREE.InstancedMesh(roundedDetailsGeo, signalPoleMat, maxSignals * 2);
+  const signalLensInst = new THREE.InstancedMesh(signalLensGeo, signalLensMat, maxSignals * 2);
 
   bodyInst.castShadow = !isSoftwareGl;
   bodyInst.receiveShadow = true;
@@ -567,6 +566,7 @@ export function createTrafficAndCitizenSystem(
     tailLightInst,
     beaconInst,
     signalPoleInst,
+    signalHousingInst,
     signalLensInst,
   ].forEach((inst) => {
     inst.frustumCulled = false;
@@ -727,9 +727,9 @@ export function createTrafficAndCitizenSystem(
   limbSegGeo.translate(0, -0.044, 0);
   const armSegGeo = new THREE.CapsuleGeometry(0.019, 0.045, 4, 8);
   armSegGeo.translate(0, -0.038, 0);
-  const shoeGeo = new THREE.BoxGeometry(0.056, 0.032, 0.078);
+  const shoeGeo = new RoundedBoxGeometry(0.056, 0.032, 0.078, 1, 0.012);
   const torsoGeo = new THREE.CapsuleGeometry(0.068, 0.095, 5, 10);
-  const backpackGeo = new THREE.BoxGeometry(0.102, 0.13, 0.052);
+  const backpackGeo = new RoundedBoxGeometry(0.102, 0.13, 0.052, 1, 0.018);
   const headGeo = new THREE.SphereGeometry(0.054, 12, 10);
   const eyeGeo = new THREE.SphereGeometry(0.0075, 6, 5);
   const hairGeo = new THREE.SphereGeometry(0.058, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.58);
@@ -895,12 +895,12 @@ export function createTrafficAndCitizenSystem(
   }
 
   // Far LOD instanced multi-part humanoids
-  const farLegsGeo = new THREE.BoxGeometry(0.11, 0.17, 0.06);
+  const farLegsGeo = new THREE.CapsuleGeometry(0.024, 0.14, 2, 6);
   const farTorsoMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.7 });
-  const farLegsMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.82 });
-  const farHeadMat = new THREE.MeshStandardMaterial({ color: 0xdca57d, roughness: 0.72 });
+  const farLegsMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.82 });
+  const farHeadMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.72 });
 
-  const farLegsInst = new THREE.InstancedMesh(farLegsGeo, farLegsMat, maxFarCitizens);
+  const farLegsInst = new THREE.InstancedMesh(farLegsGeo, farLegsMat, maxFarCitizens * 2);
   const farTorsoInst = new THREE.InstancedMesh(torsoGeo, farTorsoMat, maxFarCitizens);
   const farHeadInst = new THREE.InstancedMesh(headGeo, farHeadMat, maxFarCitizens);
   [farLegsInst, farTorsoInst, farHeadInst].forEach((inst) => {
@@ -964,8 +964,15 @@ export function createTrafficAndCitizenSystem(
         _dummy.updateMatrix();
         signalPoleInst.setMatrixAt(poleIdx++, _dummy.matrix);
 
-        _dummy.position.set(cx, baseY + 0.47, cz);
-        _dummy.scale.set(0.075, 0.09, 0.075);
+        _dummy.position.set(cx, baseY + 0.50, cz);
+        _dummy.scale.set(0.073, 0.117, 0.073);
+        _dummy.updateMatrix();
+        signalHousingInst.setMatrixAt(lensIdx, _dummy.matrix);
+
+        _dummy.position.x += cx < wx ? 0.036 : -0.036;
+        _dummy.position.z += cz < wz ? 0.036 : -0.036;
+        _dummy.position.y += aspect === 'red' ? 0.033 : aspect === 'green' ? -0.033 : 0;
+        _dummy.scale.set(0.037, 0.031, 0.037);
         _dummy.updateMatrix();
         signalLensInst.setMatrixAt(lensIdx, _dummy.matrix);
         _color.setHex(aspect === 'green' ? 0x22c55e : aspect === 'yellow' ? 0xf59e0b : 0xef4444);
@@ -974,8 +981,10 @@ export function createTrafficAndCitizenSystem(
       }
     }
     signalPoleInst.count = poleIdx;
+    signalHousingInst.count = lensIdx;
     signalLensInst.count = lensIdx;
     signalPoleInst.instanceMatrix.needsUpdate = true;
+    signalHousingInst.instanceMatrix.needsUpdate = true;
     signalLensInst.instanceMatrix.needsUpdate = true;
     if (signalLensInst.instanceColor) signalLensInst.instanceColor.needsUpdate = true;
 
@@ -1358,23 +1367,36 @@ export function createTrafficAndCitizenSystem(
         const isMoving =
           (cit.movementState === 'walking' || cit.movementState === 'jogging') && spd >= 0.015;
         const bob = !simPaused && isMoving ? Math.abs(Math.sin(animTime * 6 + i)) * 0.016 : 0;
-        const farScale = targetHeightU / 0.475;
-
-        _dummy.position.set(wx, groundY + sitElevation + (0.085 + bob) * farScale, wz);
-        _dummy.rotation.set(0, renderYaw, 0);
+        const farScale = targetHeightU / 0.475 * (app?.heightScale ?? 1);
+        const stepAngle = !simPaused && isMoving ? Math.sin(animTime * 6 + i) * 0.50 : 0;
         _dummy.scale.setScalar(farScale);
-        _dummy.updateMatrix();
-        farLegsInst.setMatrixAt(farIdx, _dummy.matrix);
+        _color.setHex(pantsHex);
+        for (const side of [-1, 1]) {
+          const offset = side * 0.033 * farScale;
+          _dummy.position.set(
+            wx + Math.cos(renderYaw) * offset,
+            groundY + sitElevation + (0.092 + bob) * farScale,
+            wz - Math.sin(renderYaw) * offset,
+          );
+          _dummy.rotation.set(side * stepAngle, renderYaw, 0, 'YXZ');
+          _dummy.updateMatrix();
+          const legIdx = farIdx * 2 + (side === 1 ? 1 : 0);
+          farLegsInst.setMatrixAt(legIdx, _dummy.matrix);
+          farLegsInst.setColorAt(legIdx, _color);
+        }
 
-        _dummy.position.set(wx, groundY + sitElevation + (0.265 + bob) * farScale, wz);
+        _dummy.rotation.set(0, renderYaw, 0);
+        _dummy.position.set(wx, groundY + sitElevation + (0.26 + bob) * farScale, wz);
         _dummy.updateMatrix();
         farTorsoInst.setMatrixAt(farIdx, _dummy.matrix);
-        _color.setHex(shirtHex);
+        _color.setHex(persistedShirtHex);
         farTorsoInst.setColorAt(farIdx, _color);
 
         _dummy.position.set(wx, groundY + sitElevation + (0.415 + bob) * farScale, wz);
         _dummy.updateMatrix();
         farHeadInst.setMatrixAt(farIdx, _dummy.matrix);
+        _color.setHex(skinHex);
+        farHeadInst.setColorAt(farIdx, _color);
         farIdx++;
       }
     }
@@ -1389,13 +1411,15 @@ export function createTrafficAndCitizenSystem(
       }
     });
 
-    farLegsInst.count = farIdx;
+    farLegsInst.count = farIdx * 2;
     farTorsoInst.count = farIdx;
     farHeadInst.count = farIdx;
     farLegsInst.instanceMatrix.needsUpdate = true;
     farTorsoInst.instanceMatrix.needsUpdate = true;
     farHeadInst.instanceMatrix.needsUpdate = true;
+    if (farLegsInst.instanceColor) farLegsInst.instanceColor.needsUpdate = true;
     if (farTorsoInst.instanceColor) farTorsoInst.instanceColor.needsUpdate = true;
+    if (farHeadInst.instanceColor) farHeadInst.instanceColor.needsUpdate = true;
   };
 
   const pickVehicleAt = (wx: number, wz: number): VehicleEntity | null => {
@@ -1430,6 +1454,7 @@ export function createTrafficAndCitizenSystem(
         tailLightInst,
         beaconInst,
         signalPoleInst,
+        signalHousingInst,
         signalLensInst,
       ].forEach((inst) => {
         scene.remove(inst);
@@ -1466,7 +1491,9 @@ export function createTrafficAndCitizenSystem(
         rig.hatMat.dispose();
         rig.backpackMat.dispose();
       });
-      unitBox.dispose();
+      roundedDetailsGeo.dispose();
+      signalPostGeo.dispose();
+      signalLensGeo.dispose();
       sculptedBodyGeo.dispose();
       slopedCabGeo.dispose();
       wheelGeo.dispose();
