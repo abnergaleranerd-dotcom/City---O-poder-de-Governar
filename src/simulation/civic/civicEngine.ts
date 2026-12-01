@@ -1,4 +1,6 @@
 import { BUILDING_CATALOG, CitizenAgent, CityIndicators, EconomyState, TileData } from '../../types/game';
+import { districtAt, normalizeOccurrences, normalizePatrol, patrolMonthlyCost, stepSafetyOccurrences, type PatrolPlan, type SafetyOccurrence } from './publicSafety';
+import { stepPavement } from '../urban/roadMaintenance';
 
 export type CivicPolicy = 'collection' | 'shelters' | 'foodAid' | 'audit' | 'prevention';
 export interface CivicState {
@@ -6,6 +8,8 @@ export interface CivicState {
   rain: number;
   forecast: number;
   corruption: number;
+  patrol: PatrolPlan;
+  occurrences: SafetyOccurrence[];
   policies: Record<CivicPolicy, boolean>;
   history: { day: number; flooded: number; displaced: number; food: number; influence: number; cost: number }[];
 }
@@ -19,6 +23,8 @@ export interface CivicTile {
   food: number;
   influence: number;
   incidents: number;
+  pavement: number;
+  pavingDays: number;
 }
 export const POLICY_LABELS: Record<CivicPolicy, string> = {
   collection: 'Coleta e limpeza preventiva', shelters: 'Abrigos e Defesa Civil',
@@ -30,6 +36,7 @@ export const POLICY_COSTS: Record<CivicPolicy, number> = {
 const clamp = (n: number, max = 100) => Math.max(0, Math.min(max, n));
 export function createCivicState(): CivicState {
   return { seed: 41729, rain: 0, forecast: 0, corruption: 15,
+    patrol: { day: normalizePatrol(undefined), night: normalizePatrol(undefined) }, occurrences: [],
     policies: { collection: false, shelters: false, foodAid: false, audit: false, prevention: false }, history: [] };
 }
 export function normalizeCivic(raw: unknown): CivicState {
@@ -39,14 +46,16 @@ export function normalizeCivic(raw: unknown): CivicState {
   for (const k of ['rain', 'forecast', 'corruption'] as const) if (Number.isFinite(r[k])) s[k] = clamp(r[k], k === 'corruption' ? 100 : 150);
   if (Number.isFinite(r.seed)) s.seed = Math.trunc(r.seed) >>> 0;
   for (const k of Object.keys(s.policies) as CivicPolicy[]) s.policies[k] = r.policies?.[k] === true;
+  s.patrol = { day: normalizePatrol(r.patrol?.day), night: normalizePatrol(r.patrol?.night) };
+  s.occurrences = normalizeOccurrences(r.occurrences);
   s.history = Array.isArray(r.history) ? r.history.slice(-90).filter((h: any) => h && ['day','flooded','displaced','food','influence','cost'].every(k => Number.isFinite(h[k]) && h[k] >= 0)).map((h: any) => ({ day:h.day, flooded:h.flooded, displaced:h.displaced, food:h.food, influence:h.influence, cost:h.cost })) : [];
   return s;
 }
 export function normalizeCivicTile(raw: unknown): CivicTile {
-  const defaults: CivicTile = { drainage: 0, upkeep: 100, worksDays: 0, depth: 0, floodDays: 0, litter: 10, food: 10, influence: 5, incidents: 0 };
+  const defaults: CivicTile = { drainage: 0, upkeep: 100, worksDays: 0, depth: 0, floodDays: 0, litter: 10, food: 10, influence: 5, incidents: 0, pavement: 100, pavingDays: 0 };
   if (raw && typeof raw === 'object') for (const k of Object.keys(defaults) as (keyof CivicTile)[]) {
     const n = (raw as any)[k];
-    if (Number.isFinite(n)) defaults[k] = clamp(n, k === 'depth' ? 3 : k === 'floodDays' ? 99999 : k === 'worksDays' ? 3 : 100);
+    if (Number.isFinite(n)) defaults[k] = clamp(n, k === 'depth' ? 3 : k === 'floodDays' ? 99999 : k === 'worksDays' ? 3 : k === 'pavingDays' ? 2 : 100);
   }
   return defaults;
 }
@@ -84,8 +93,9 @@ export function stepCivicDay(tiles: TileData[], citizens: CitizenAgent[], econom
   if (civic.forecast >= 60 && previous.forecast < 60) alerts.push('Defesa Civil prevê chuva forte amanhã. Priorize drenagem, limpeza de bueiros e abrigos.');
   civic.corruption = clamp(civic.corruption + (civic.policies.audit ? -0.6 : 0.08));
   const monthlyCost = tiles.reduce((s,t) => s + ((t.civic?.drainage ?? 0) > 0 ? 180 : 0),0) + (Object.keys(POLICY_COSTS) as CivicPolicy[]).reduce((s,k) => s + (civic.policies[k] ? POLICY_COSTS[k] : 0),0);
+  const dailyPrograms = monthlyCost + patrolMonthlyCost(civic.patrol);
   const installment = ((absoluteDay-1)%30)+1;
-  const cost = Math.floor(monthlyCost*installment/30)-Math.floor(monthlyCost*(installment-1)/30);
+  const cost = Math.floor(dailyPrograms*installment/30)-Math.floor(dailyPrograms*(installment-1)/30);
   economy.treasury -= cost;
   if (economy.treasury < 0) { economy.debt -= economy.treasury; economy.treasury = 0; }
   economy.civicCostsThisMonth = (economy.civicCostsThisMonth ?? 0) + cost;
@@ -108,12 +118,18 @@ export function stepCivicDay(tiles: TileData[], citizens: CitizenAgent[], econom
     transfers[i] -= flow;
     for (const j of candidates) transfers[j] += flow/candidates.length;
   });
+  const patrolCoverage = [0, 0, 0];
+  const accessibleDistricts = new Set(tiles.filter(tile => tile.road !== 'none' && (tile.civic?.depth ?? 0) < 0.45)
+    .map(tile => districtAt(tile.x)));
+  for (const team of [civic.patrol.day, civic.patrol.night]) {
+    if (accessibleDistricts.has(team.district)) patrolCoverage[team.district] += team.foot * 1.2 + team.cars * 2;
+  }
   let newlyEvacuated = 0;
   tiles.forEach((t,i) => {
     const c = working[i]; c.depth = clamp(c.depth+transfers[i],3);
     c.floodDays = c.depth >= 0.15 ? c.floodDays+1 : 0;
     const previousInfluence = t.civic?.influence ?? 5;
-    const targetInfluence = clamp(25 + c.litter*0.15 - t.safetyCoverage*0.5 - (civic.policies.prevention ? 25 : 0));
+    const targetInfluence = clamp(25 + c.litter*0.15 - t.safetyCoverage*0.5 - patrolCoverage[districtAt(t.x)] - (civic.policies.prevention ? 25 : 0));
     c.influence = clamp(previousInfluence + (targetInfluence-previousInfluence)*0.035);
     c.incidents = Math.round(clamp(t.crimeRisk*0.08 + c.influence*0.12 - (civic.policies.prevention ? 3 : 0)));
     const foodTarget = clamp(8 + indicators.unemploymentRate*0.4 + (c.depth >= 0.45 ? 25 : 0) - economy.budgetSocial*8 - (civic.policies.foodAid ? 25 : 0));
@@ -127,7 +143,13 @@ export function stepCivicDay(tiles: TileData[], citizens: CitizenAgent[], econom
       if (oldDamage < 60 && b.floodDamage >= 60) newlyEvacuated++;
     }
     t.civic = c;
+    stepPavement(t, civic.rain, economy.budgetTransit);
     t.crimeRisk = clamp(t.crimeRisk + (c.influence-5)*0.15);
+  });
+  let safetySeed = (Math.imul(absoluteDay, 2654435761) ^ civic.seed) >>> 0;
+  civic.occurrences = stepSafetyOccurrences(tiles, citizens, absoluteDay, civic.patrol, civic.occurrences, () => {
+    safetySeed = (Math.imul(1664525, safetySeed) + 1013904223) >>> 0;
+    return safetySeed / 4294967296;
   });
   const byKey = new Map(tiles.map(t => [`${t.x},${t.z}`,t]));
   const summary = civicSummary(tiles,indicators);

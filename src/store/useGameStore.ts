@@ -1,3 +1,6 @@
+import { adjacentRoads, stepOccupations, stepPrivateDevelopment } from '../simulation/urban/livingCity';
+import { pavementLevel, roadRepairCost, type RoadRepair } from '../simulation/urban/roadMaintenance';
+import { normalizePatrol, patrolAtHour, type PatrolAssignment, type PatrolShift } from '../simulation/civic/publicSafety';
 import { CivicState, CivicPolicy, createCivicState, normalizeCivic, normalizeCivicTile, stepCivicDay } from '../simulation/civic/civicEngine';
 import { create } from 'zustand';
 import {
@@ -195,6 +198,8 @@ export interface BuildUndoEntry {
   buildingId: string | null;
   buildingType: BuildingTypeId;
   roadBefore: TileData['road'];
+  pavementBefore?: number;
+  pavingDaysBefore?: number;
   roadAfter: TileData['road'];
   ownerTypeBefore: TileData['ownerType'];
   ownerNameBefore: string;
@@ -240,6 +245,12 @@ export interface ToastNotice {
 
 export interface GameState {
   civic: CivicState;
+  setPatrolAssignment: (shift: PatrolShift, change: Partial<PatrolAssignment>) => void;
+  setDevelopmentZone: (x: number, z: number, zone: ZoningType) => void;
+  maintainRoad: (x: number, z: number, repair: RoadRepair) => void;
+  requestOccupationClearance: (x: number, z: number) => void;
+  dispatchOccupationClearance: (x: number, z: number) => void;
+  respondToOccurrence: (id: string) => void;
   runCivicDays: (days: number, firstDayConstructionHours?: number) => void;
   toggleCivicPolicy: (policy: CivicPolicy) => void;
   civicAction: (x: number, z: number, action: 'drainage' | 'clean' | 'repair') => void;
@@ -665,6 +676,7 @@ function validatePlacedBuilding(raw: unknown): PlacedBuilding | null {
     rotation: ((Math.round(raw.rotation) % 4) + 4) % 4,
     ownerType: raw.ownerType,
     ownerName: typeof raw.ownerName === 'string' && raw.ownerName.trim() ? raw.ownerName.slice(0, 80) : 'Proprietário',
+    builderHouseholdId: typeof raw.builderHouseholdId === 'string' ? raw.builderHouseholdId.slice(0, 120) : undefined,
     powered: Boolean(raw.powered),
     watered: Boolean(raw.watered),
     connectedRoad: Boolean(raw.connectedRoad),
@@ -705,6 +717,9 @@ function validateConflict(raw: unknown): TileConflict | null {
     severity: clampNum(Math.round(raw.severity), 1, 3),
     daysActive: Math.max(0, Math.round(raw.daysActive)),
     type: raw.type as TileConflict['type'],
+    householdIds: Array.isArray(raw.householdIds) ? [...new Set(raw.householdIds.filter((id): id is string => typeof id === 'string' && id.length <= 120))].slice(0, 8) : undefined,
+    evictionRequestedDay: isFiniteNum(raw.evictionRequestedDay) ? Math.max(1, Math.floor(raw.evictionRequestedDay)) : undefined,
+    evictionScheduledDay: isFiniteNum(raw.evictionScheduledDay) ? Math.max(1, Math.floor(raw.evictionScheduledDay)) : undefined,
   };
 }
 
@@ -1991,6 +2006,7 @@ export const useGameStore = create<GameState>((set, get) => ({
     const target = tiles[entry.z * GRID_SIZE + entry.x];
     target.building = null;
     target.road = entry.roadBefore;
+    target.civic = { ...normalizeCivicTile(target.civic), pavement: entry.pavementBefore ?? 100, pavingDays: entry.pavingDaysBefore ?? 0 };
     target.busStop = false;
     target.zone = 'none';
     target.ownerType = entry.ownerTypeBefore;
@@ -2145,6 +2161,92 @@ export const useGameStore = create<GameState>((set, get) => ({
       cameraCommand: { ...cmd, nonce: Date.now() },
     })),
 
+  setPatrolAssignment: (shift, change) => {
+    const state = get();
+    if (state.endGameReport || (shift !== 'day' && shift !== 'night')) return;
+    set({ civic: { ...state.civic, patrol: { ...state.civic.patrol,
+      [shift]: normalizePatrol({ ...state.civic.patrol[shift], ...change }),
+    } } });
+  },
+
+  setDevelopmentZone: (x, z, zone) => {
+    const state = get();
+    const tile = getTile(state.tiles, x, z);
+    if (state.endGameReport || !tile || tile.building || tile.conflict || tile.road !== 'none' ||
+      tile.terrain === 'waterfront' || !['none', 'green', 'residential', 'commercial'].includes(zone)) return;
+    if (zone === tile.zone) return;
+    const tiles = [...state.tiles];
+    tiles[z * GRID_SIZE + x] = { ...tile, zone };
+    set({ tiles, thematicVersion: state.thematicVersion + 1 });
+  },
+
+  maintainRoad: (x, z, repair) => {
+    const state = get();
+    const tile = getTile(state.tiles, x, z);
+    if (state.endGameReport || !tile || tile.road === 'none' || (repair !== 'patch' && repair !== 'resurface')) return;
+    const civic = normalizeCivicTile(tile.civic);
+    if (civic.pavingDays || civic.pavement >= 98 || (civic.depth ?? 0) >= 0.15) return;
+    const cost = roadRepairCost(tile, repair);
+    if (state.economy.treasury < cost) {
+      state.showToast('Orçamento insuficiente para a manutenção viária.', 'error');
+      return;
+    }
+    if (repair === 'patch') civic.pavement = Math.min(100, civic.pavement + 24);
+    else civic.pavingDays = 2;
+    const tiles = [...state.tiles];
+    tiles[z * GRID_SIZE + x] = { ...tile, civic };
+    set({
+      tiles, economy: { ...state.economy, treasury: state.economy.treasury - cost },
+      gridVersion: state.gridVersion + 1, thematicVersion: state.thematicVersion + 1,
+      decisionLogs: [...state.decisionLogs, { day: state.day, year: state.year, text: `Manutenção da via (${x}, ${z}) por R$ ${cost}.` }],
+    });
+    state.showToast(repair === 'patch' ? 'Tapa-buracos concluído.' : 'Recapeamento iniciado. Prazo de dois dias.', 'success');
+  },
+
+  requestOccupationClearance: (x, z) => {
+    const state = get();
+    const tile = getTile(state.tiles, x, z);
+    if (state.endGameReport || !tile || tile.conflict?.type !== 'occupation' || tile.conflict.evictionRequestedDay) return;
+    const fee = 15000;
+    if (state.economy.treasury < fee) {
+      state.showToast('Orçamento insuficiente para abrir o processo no jogo.', 'error');
+      return;
+    }
+    const absoluteDay = (state.year - 1) * 360 + (state.month - 1) * 30 + state.day;
+    const tiles = [...state.tiles];
+    tiles[z * GRID_SIZE + x] = { ...tile, conflict: { ...tile.conflict, evictionRequestedDay: absoluteDay } };
+    set({ tiles, economy: { ...state.economy, treasury: state.economy.treasury - fee } });
+    state.showToast('Pedido encaminhado. A autorização do jogo fica disponível em três dias.', 'info');
+  },
+
+  dispatchOccupationClearance: (x, z) => {
+    const state = get();
+    const tile = getTile(state.tiles, x, z);
+    const conflict = tile?.conflict;
+    const absoluteDay = (state.year - 1) * 360 + (state.month - 1) * 30 + state.day;
+    if (state.endGameReport || !tile || conflict?.type !== 'occupation' || !conflict.evictionRequestedDay ||
+      absoluteDay - conflict.evictionRequestedDay < 3 || conflict.evictionScheduledDay) return;
+    const tiles = [...state.tiles];
+    tiles[z * GRID_SIZE + x] = { ...tile, conflict: { ...conflict, evictionScheduledDay: absoluteDay + 1 } };
+    set({ tiles });
+    state.showToast('Apoio policial solicitado. A desocupação está prevista para o próximo dia.', 'info');
+  },
+
+  respondToOccurrence: (id) => {
+    const state = get();
+    if (state.endGameReport || !state.civic.occurrences.some(occ => occ.id === id && occ.response === 'aguardando')) return;
+    const fee = 1200;
+    if (state.economy.treasury < fee) {
+      state.showToast('Orçamento insuficiente para solicitar apoio.', 'error');
+      return;
+    }
+    set({
+      civic: { ...state.civic, occurrences: state.civic.occurrences.map(occ => occ.id === id ? { ...occ, response: 'encaminhada' } : occ) },
+      economy: { ...state.economy, treasury: state.economy.treasury - fee },
+    });
+    state.showToast('Pedido de apoio registrado na central de segurança.', 'success');
+  },
+
   runCivicDays: (days, firstDayConstructionHours) => {
     const state = get();
     if (!Number.isFinite(days) || days <= 0) return;
@@ -2170,8 +2272,29 @@ export const useGameStore = create<GameState>((set, get) => ({
       const grid = recomputeCityGridMetrics(tiles, economy, state.politics);
       indicators.housingCapacity = grid.housingCapacity;
       indicators.housingDeficit = Math.max(0, indicators.population - grid.housingCapacity);
+      indicators.jobsTotal = grid.jobsTotal;
       households = reconcileHouseholds(tiles, citizens, households, day, state.year, { includeUnhoused: true }, state.month);
       workplaces = reconcileWorkplaces(tiles, citizens, day, state.year, state.month);
+      const developments = stepPrivateDevelopment(tiles, households, indicators, grid, absoluteDay);
+      const headlines = stepOccupations(tiles, households, absoluteDay);
+      if (developments) headlines.unshift(developments);
+      for (const lot of tiles) {
+        if (!lot.conflict?.evictionScheduledDay || lot.conflict.evictionScheduledDay > absoluteDay + 1) continue;
+        if (!adjacentRoads(tiles, lot).some(road => (road.civic?.depth ?? 0) < 0.45)) {
+          lot.conflict.evictionScheduledDay = absoluteDay + 2;
+          continue;
+        }
+        const families = lot.conflict.householdIds?.length ?? 0;
+        lot.conflict = null;
+        // Families keep their identities and housing status during clearance.
+        indicators.popularity = Math.max(5, indicators.popularity - Math.min(8, 2 + families));
+        headlines.push(`Desocupação executada no lote (${lot.x}, ${lot.z}). ${families} família(s) seguem no cadastro habitacional.`);
+      }
+      for (const headline of headlines) news.unshift({
+        id: `living_${absoluteDay}_${news.length}`, day, month: state.month, year: state.year,
+        category: 'Cidade', headline, summary: 'Selecione o lote para acompanhar mudanças e decisões disponíveis.',
+      });
+
     }
     set(s => ({ tiles, citizens, economy, indicators, civic, households, workplaces,
       news: [...news,...s.news].slice(0,40), gridVersion: s.gridVersion+1, thematicVersion: s.thematicVersion+1 }));
@@ -2244,6 +2367,7 @@ export const useGameStore = create<GameState>((set, get) => ({
     }
     const hadDebtBefore = state.hadDebtBefore || state.economy.debt > 0;
     const result = processMonthlyCycle({
+      occupationsAdvancedDaily: true,
       tiles: state.tiles,
       economy: state.economy,
       indicators: state.indicators,
@@ -2416,7 +2540,18 @@ export const useGameStore = create<GameState>((set, get) => ({
         navCache,
         stepPhysicalDt,
         state.timeConfig,
+        patrolAtHour(state.civic.patrol, stepHour),
+        state.civic.occurrences,
       );
+    }
+
+    const answered = trafficSystemRuntime.dispatches
+      .filter(dispatch => dispatch.occurrenceId && dispatch.status !== 'en_route')
+      .map(dispatch => dispatch.occurrenceId);
+    if (answered.some(id => state.civic.occurrences.some(occ => occ.id === id && occ.response === 'encaminhada'))) {
+      set({ civic: { ...state.civic, occurrences: state.civic.occurrences.map(occ =>
+        answered.includes(occ.id) ? { ...occ, response: 'atendida' } : occ,
+      ) } });
     }
 
     let nextIndicators = state.indicators;
@@ -2594,6 +2729,7 @@ export const useGameStore = create<GameState>((set, get) => ({
 
     const hadDebtBefore = state.hadDebtBefore || nextEconomy.debt > 0;
     const result = processMonthlyCycle({
+      occupationsAdvancedDaily: true,
       tiles: state.tiles,
       economy: nextEconomy,
       indicators: nextIndicators,
@@ -2902,6 +3038,8 @@ export const useGameStore = create<GameState>((set, get) => ({
           buildingId: null,
           buildingType: def.id,
           roadBefore: tile.road,
+          pavementBefore: pavementLevel(tile),
+          pavingDaysBefore: tile.civic?.pavingDays,
           roadAfter: roadType,
           ownerTypeBefore: tile.ownerType,
           ownerNameBefore: tile.ownerName,
@@ -2914,6 +3052,7 @@ export const useGameStore = create<GameState>((set, get) => ({
         const tiles = state.tiles.map((t) => ({ ...t }));
         const target = tiles[z * GRID_SIZE + x];
         target.road = roadType;
+        target.civic = { ...normalizeCivicTile(target.civic), pavement: 100, pavingDays: 0 };
         target.ownerType = 'public';
         target.ownerName = 'Via Pública';
         target.concessionActive = false;
@@ -3533,6 +3672,11 @@ export const useGameStore = create<GameState>((set, get) => ({
 
     const normalizedMethod =
       method === 'housing' ? 'housing_program' : method === 'legal' ? 'judicial' : method;
+    if (normalizedMethod === 'judicial' && tile.conflict.type === 'occupation') {
+      state.requestOccupationClearance(x, z);
+      return;
+    }
+
 
     const costs: Record<
       'mediate' | 'regularize' | 'resettlement' | 'housing_program' | 'emergency_aid' | 'judicial',

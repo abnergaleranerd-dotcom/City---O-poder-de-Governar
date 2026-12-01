@@ -687,6 +687,10 @@ export function stepCitizenBehaviorAndMotion(
     } else if (intent.goalType === 'work') {
       destTile = findBuildingTileById(tiles, c.employedAtId);
     }
+    if (!destTile && !c.residenceBuildingId && c.householdId &&
+      (intent.goalType === 'seek_home' || intent.goalType === 'home' || intent.goalType === 'sleep')) {
+      destTile = tiles.find(tile => tile.conflict?.type === 'occupation' && tile.conflict.householdIds?.includes(c.householdId!)) ?? null;
+    }
     if (!destTile && intent.preferredBuildingTypes.length > 0) {
       destTile = findNearestMatchingBuilding(tiles, c.x, c.z, intent.preferredBuildingTypes);
     }

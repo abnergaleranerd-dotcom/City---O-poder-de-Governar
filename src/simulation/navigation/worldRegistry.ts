@@ -7,6 +7,7 @@ import {
   TileData,
 } from '../../types/game';
 import { WORLD_SCALE, worldToTileOffset } from '../worldScale';
+import { OCCUPATION_SHELTERS } from '../urban/livingCity';
 import {
   CARDINAL_DIRS,
   computeBuildingAccess,
@@ -388,6 +389,17 @@ export function buildUrbanWorldRegistry(tiles: TileData[]): UrbanWorldRegistry {
   };
 
   for (const tile of tiles) {
+    if (tile.conflict?.type === 'occupation') {
+      for (const [index, shelter] of OCCUPATION_SHELTERS.slice(0, tile.conflict.severity).entries()) {
+        addObjectToBuckets(registry, {
+          id: `${tile.conflict.id}_shelter_${index}`, kind: 'building', category: 'architecture',
+          tileX: tile.x, tileZ: tile.z, x: tile.x + worldToTileOffset(shelter.x), z: tile.z + worldToTileOffset(shelter.z),
+          shape: 'box', rotationRad: 0, halfW: worldToTileOffset(shelter.w / 2), halfD: worldToTileOffset(shelter.d / 2),
+          radius: worldToTileOffset(Math.hypot(shelter.w / 2, shelter.d / 2)),
+          walkable: false, label: 'Abrigo improvisado',
+        });
+      }
+    }
     // 1. Coastal bay water barrier
     if (isWaterObstacle(tile)) {
       addObjectToBuckets(registry, {

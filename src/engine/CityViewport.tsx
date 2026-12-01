@@ -48,6 +48,8 @@ import {
   worldToTile,
 } from './terrainAndRoads';
 import { createTrafficAndCitizenSystem } from './entities3D';
+import { createFootPatrols, createLivingCityVisuals } from './livingCityVisuals';
+import { patrolAtHour } from '../simulation/civic/publicSafety';
 import { createNaturalEnvironment } from './environment3D';
 import { ambientAudioEngine } from '../audio/ambientAudio';
 
@@ -321,6 +323,8 @@ export const CityViewport: React.FC = () => {
       assetManager,
     );
     const trafficAndCitizens = createTrafficAndCitizenSystem(scene, isSoftwareGl, assetManager);
+    const cityDetails = createLivingCityVisuals(scene);
+    const footPatrols = createFootPatrols();
 
     const roadGroup = new THREE.Group();
     scene.add(roadGroup);
@@ -801,12 +805,13 @@ export const CityViewport: React.FC = () => {
         return `B:${b.id}:${b.type}:${b.level}:${b.rotation}:${stage}:${progressBucket}:${b.powered ? 1 : 0}:${b.watered ? 1 : 0}:${appearanceBand}:${tile.pollution > 36}:${b.conservationState ?? ''}:${(b.floodDamage ?? 0) >= 100}`;
       }
       if (tile.conflict) {
-        return `C:${tile.conflict.id}`;
+        return `C:${tile.conflict.id}:${tile.conflict.severity}`;
       }
       return '';
     };
 
     const syncGridVisuals = (tiles: TileData[], thematicMode: ThematicMapMode, showGridLines: boolean) => {
+      cityDetails.syncStreets(tiles);
       let floodCount = 0;
       for (const tile of tiles) {
         const depth = tile.civic?.depth ?? 0;
@@ -885,7 +890,7 @@ export const CityViewport: React.FC = () => {
           buildingsGroup.add(bGroup);
           tileVisualCache.set(idx, { signature: nextSig, group: bGroup, dispose });
         } else if (tile.conflict) {
-          const cGroup = buildConflictMarkerMesh(mats);
+          const cGroup = buildConflictMarkerMesh(mats, tile.conflict);
           cGroup.position.set(wx, padY, wz);
           buildingsGroup.add(cGroup);
           tileVisualCache.set(idx, {
@@ -1206,13 +1211,15 @@ export const CityViewport: React.FC = () => {
       const simPaused =
         updated.speed === 0 || updated.activeEvent !== null || updated.endGameReport !== null;
       const speedMult = simPaused ? 0 : Math.min(2.5, Math.max(0.5, updated.speed));
+      const patrols = footPatrols(patrolAtHour(updated.civic.patrol, h), getNavigationCache(), simPaused ? 0 : dt, updated.vehicles);
+      cityDetails.update(updated.tiles, updated.citizens, updated.civic.occurrences);
       trafficAndCitizens.update(
         dt,
         simPaused,
         speedMult,
         atmo.nightGlow,
         updated.tiles,
-        updated.citizens,
+        patrols.length > 0 ? [...patrols, ...updated.citizens] : updated.citizens,
         updated.vehicles,
         updated.trafficSignals,
         updated.timeConfig.pedestrianDensity,
@@ -1767,6 +1774,7 @@ export const CityViewport: React.FC = () => {
       terrainRig.dispose();
       envRig.dispose();
       trafficAndCitizens.dispose();
+      cityDetails.dispose();
       assetManager.dispose();
       ambientAudioEngine.dispose();
 

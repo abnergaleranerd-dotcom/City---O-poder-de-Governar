@@ -9,6 +9,8 @@ import { computeBuildingAccess, tileKey } from '../navigation/obstacleSystem';
 import { UrbanNavigationCache } from '../navigation/routeCache';
 import { smoothVehicleCornerPath, wouldVehicleOverlapAny } from '../navigation/spatialSafety';
 import { WORLD_SCALE } from '../worldScale';
+import { districtAt, type District, type SafetyOccurrence } from '../civic/publicSafety';
+import { isBuildingUsable } from '../civic/civicEngine';
 
 const COMMUTER_COLORS = [0x334155, 0x475569, 0x1e40af, 0x0f766e, 0x991b1b, 0x78350f, 0xd97706, 0xe2e8f0];
 const CARGO_COLORS = [0x64748b, 0x0369a1, 0xb45309];
@@ -65,8 +67,13 @@ export function spawnPurposefulVehicle(
   seedHint: number,
   existingVehicles: RoadVehicleSim[] = [],
   admit: (vehicle: RoadVehicleSim) => boolean = () => true,
+  patrolDistrict?: District,
 ): RoadVehicleSim | null {
-  const { origins, destinations } = pickVehicleEndpointTiles(tiles, role);
+  const endpoints = pickVehicleEndpointTiles(tiles, role);
+  const localRoads = patrolDistrict === undefined ? undefined :
+    [...navCache.roadGraph.nodes.values()].filter(node => districtAt(node.x) === patrolDistrict).map(node => node.id);
+  const destinations = localRoads ?? endpoints.destinations;
+  const origins = localRoads && endpoints.origins.every(key => !localRoads.includes(key)) ? localRoads : endpoints.origins;
   if (origins.length === 0 || destinations.length === 0) return null;
 
   for (let attempt = 0; attempt < 10; attempt++) {
@@ -135,11 +142,15 @@ export function dispatchEmergencyIfNeeded(
   dispatches: EmergencyDispatch[],
   navCache: UrbanNavigationCache,
   admit: (vehicle: RoadVehicleSim) => boolean = () => true,
+  occurrences: SafetyOccurrence[] = [],
 ): void {
   if (dispatches.length >= 2) return;
 
   // Check for real city incidents: conflict/fire risk OR low-health neighborhoods
-  const conflictTile = tiles.find((t) => t.conflict !== null);
+  const clearance = tiles.find(t => t.conflict?.evictionScheduledDay);
+  const occurrence = occurrences.find(event => event.response === 'encaminhada');
+  const incident = clearance ?? (occurrence ? tiles.find(tile => tile.x === occurrence.x && tile.z === occurrence.z) : undefined);
+  const fireRisk = tiles.find(t => t.conflict?.type === 'dispute');
   const sickTile = tiles.find((t) => t.building && t.healthCoverage < 35);
 
   const tryCreate = (
@@ -147,14 +158,17 @@ export function dispatchEmergencyIfNeeded(
     stationTypes: string[],
     targetTile: TileData | undefined,
     desc: string,
+    occurrenceId?: string,
   ) => {
     if (!targetTile) return;
-    const station = tiles.find((t) => t.building && stationTypes.includes(t.building.type));
+    const station = stationTypes.flatMap(type => tiles.filter(t => t.building?.type === type && isBuildingUsable(t)))
+      .find(available => computeBuildingAccess(tiles, available).adjacentRoadTile);
     if (!station) return;
     const stAccess = computeBuildingAccess(tiles, station);
     const tgAccess = computeBuildingAccess(tiles, targetTile);
     const stKey = stAccess.adjacentRoadTile ? tileKey(stAccess.adjacentRoadTile.x, stAccess.adjacentRoadTile.z) : null;
-    const tgKey = tgAccess.adjacentRoadTile ? tileKey(tgAccess.adjacentRoadTile.x, tgAccess.adjacentRoadTile.z) : null;
+    const tgKey = targetTile.road !== 'none' ? tileKey(targetTile.x, targetTile.z) :
+      tgAccess.adjacentRoadTile ? tileKey(tgAccess.adjacentRoadTile.x, tgAccess.adjacentRoadTile.z) : null;
     if (!stKey || !tgKey || stKey === tgKey) return;
     if (dispatches.some((d) => d.kind === kind)) return;
 
@@ -203,13 +217,12 @@ export function dispatchEmergencyIfNeeded(
       status: 'en_route',
       timer: 0,
       description: desc,
+      occurrenceId,
     });
   };
 
-  if (conflictTile) {
-    tryCreate('police', ['delegacia'], conflictTile, 'Viatura em atendimento a ocorrência urbana.');
-    tryCreate('fire', ['bombeiros'], conflictTile, 'Caminhão dos bombeiros em deslocamento preventivo.');
-  }
+  if (incident) tryCreate('police', ['delegacia', 'prefeitura'], incident, 'Viatura em atendimento a ocorrência urbana.', clearance ? undefined : occurrence?.id);
+  if (fireRisk) tryCreate('fire', ['bombeiros'], fireRisk, 'Caminhão dos bombeiros em deslocamento preventivo.');
   if (sickTile) {
     tryCreate('ambulance', ['hospital', 'posto_saude'], sickTile, 'Ambulância em atendimento domiciliar.');
   }

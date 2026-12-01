@@ -96,6 +96,7 @@ export interface PlacedBuilding {
   rotation: number; // 0, 1, 2, 3 (90 deg steps)
   ownerType: 'public' | 'private';
   ownerName: string;
+  builderHouseholdId?: string;
   powered: boolean;
   watered: boolean;
   connectedRoad: boolean;
@@ -119,6 +120,9 @@ export interface TileConflict {
   severity: number; // 1-3
   daysActive: number;
   type: 'occupation' | 'dispute' | 'protest';
+  householdIds?: string[];
+  evictionRequestedDay?: number;
+  evictionScheduledDay?: number;
 }
 
 export interface TileData {
@@ -606,6 +610,7 @@ export interface EmergencyDispatch {
   status: 'en_route' | 'on_scene' | 'returning';
   timer: number;
   description: string;
+  occurrenceId?: string;
 }
 
 export type SpeedValue = 0 | 0.5 | 1 | 2 | 4 | 8;

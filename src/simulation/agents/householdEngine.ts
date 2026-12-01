@@ -173,6 +173,11 @@ export function reconcileHouseholds(
 
     // Whole household is unhoused; try to find a single unit with enough room for the intact family
     let targetRes: { tile: TileData; cap: number; currentIds: string[] } | undefined;
+    const reservedForAnotherFamily = (tile: TileData) => {
+      const owner = tile.building?.builderHouseholdId;
+      const family = owner ? existingById.get(owner) : undefined;
+      return family && family.id !== hh.id && !family.residenceBuildingId;
+    };
     // Prefer conjunto_habitacional for vulnerable/evicted/sheltered households
     const isVulnerable =
       isEvictedFromMarket ||
@@ -183,12 +188,16 @@ export function reconcileHouseholds(
 
     for (const res of residences.values()) {
       const freeSlots = res.cap - res.currentIds.length;
-      if (freeSlots <= 0) continue;
+      if (freeSlots <= 0 || reservedForAnotherFamily(res.tile)) continue;
       const bType = res.tile.building?.type;
       if (isEvictedFromMarket && bType !== 'conjunto_habitacional' && bType !== 'casa_popular') {
         continue;
       }
       if (freeSlots >= members.length) {
+        if (res.tile.building?.builderHouseholdId === hh.id) {
+          targetRes = res;
+          break;
+        }
         if (isVulnerable && bType === 'conjunto_habitacional') {
           targetRes = res;
           break;
@@ -200,7 +209,7 @@ export function reconcileHouseholds(
     // Fallback: partial fit if family is larger than remaining slots in any single building
     if (!targetRes && !isEvictedFromMarket) {
       for (const res of residences.values()) {
-        if (res.currentIds.length < res.cap) {
+        if (res.currentIds.length < res.cap && !reservedForAnotherFamily(res.tile)) {
           targetRes = res;
           break;
         }
@@ -228,6 +237,10 @@ export function reconcileHouseholds(
       }
       if (targetRes.tile.building?.type === 'conjunto_habitacional') {
         hh.occupancyMode = 'habitacao_social';
+        hh.shelterBuildingId = null;
+        hh.housingStatus = 'estavel';
+      } else if (targetRes.tile.building?.builderHouseholdId === hh.id) {
+        hh.occupancyMode = 'financiada';
         hh.shelterBuildingId = null;
         hh.housingStatus = 'estavel';
       } else if (hh.occupancyMode === 'sem_moradia' || hh.occupancyMode === 'abrigo') {

@@ -486,6 +486,7 @@ export function createTrafficAndCitizenSystem(
   const maxSignals = 48;
   const maxDetailedCitizens = isSoftwareGl ? 24 : 44;
   const maxFarCitizens = 120;
+  const _weatheredClothColor = new THREE.Color(0x76694e);
 
   // --- 1. Multi-Part Sculpted Instanced Vehicles + Traffic Signals ---
   const roundedDetailsGeo = new RoundedBoxGeometry(1, 1, 1, 1, 0.16);
@@ -1268,10 +1269,14 @@ export function createTrafficAndCitizenSystem(
       const skinHex = app?.skinColor ?? SKIN_TONES[Math.abs(seed >> 3) % SKIN_TONES.length];
       const hairHex = app?.hairColor ?? HAIR_TONES[Math.abs(seed >> 6) % HAIR_TONES.length];
       const shoesHex = app?.shoesColor ?? 0x1e293b;
-      const persistedShirtHex =
+      const clothesWeathered = !cit.homeTileKey && !cit.insideBuildingId && !cit.id.startsWith('patrol_foot_');
+      const baseShirtHex =
         cit.behaviorState === 'Protesting' || cit.state === 'protesting'
           ? 0xef4444
           : app?.shirtColor ?? shirtHex;
+      const persistedShirtHex = clothesWeathered
+        ? _color.setHex(baseShirtHex).lerp(_weatheredClothColor, 0.42).getHex()
+        : baseShirtHex;
 
       if (camDist <= detailDistance && totalDetailedUsed < maxDetailedCitizens) {
         if (glbTpl) {
@@ -1352,7 +1357,7 @@ export function createTrafficAndCitizenSystem(
           rig.hatBrimMesh.visible = hasHat;
           rig.hatCrownMesh.visible = hasHat;
           rig.backpackMesh.visible =
-            app?.outfitStyle === 'esportivo' || cit.age <= 22 || (Math.abs(seed >> 4) % 5 === 0);
+            clothesWeathered || app?.outfitStyle === 'esportivo' || cit.age <= 22 || (Math.abs(seed >> 4) % 5 === 0);
 
           (rig.torsoMesh.material as THREE.MeshStandardMaterial).color.setHex(persistedShirtHex);
           (rig.leftArmMesh.material as THREE.MeshStandardMaterial).color.setHex(persistedShirtHex);

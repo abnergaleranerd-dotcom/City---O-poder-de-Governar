@@ -1,8 +1,9 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { BuildingConservationState, BuildingLifecycleStage, BuildingTypeId } from '../types/game';
+import { BuildingConservationState, BuildingLifecycleStage, BuildingTypeId, TileConflict } from '../types/game';
 import { ProceduralTextureSet } from './proceduralTextures';
+import { OCCUPATION_SHELTERS } from '../simulation/urban/livingCity';
 
 export interface BuildingVisualContext {
   seed?: number;
@@ -1422,9 +1423,25 @@ export function buildProceduralBuildingMesh(
 /**
  * Small procedural camp / protest tents when a tile has an active land conflict.
  */
-export function buildConflictMarkerMesh(mats: BuildingMaterialLibrary): THREE.Group {
+export function buildConflictMarkerMesh(mats: BuildingMaterialLibrary, conflict?: TileConflict): THREE.Group {
   const g = new THREE.Group();
   addContactShadow(g, mats.shadowPlaneMat, 1.4);
+  if (conflict?.type === 'occupation') {
+    const houses = conflict.severity >= 3;
+    for (const [index, shelter] of OCCUPATION_SHELTERS.slice(0, conflict.severity).entries()) {
+      const {x, z, w, d} = shelter;
+      const tarp = index % 2 ? mats.blueAccentMat : mats.amberAccentMat;
+      if (houses) {
+        addPart(g, _bevelBox1, index % 2 ? mats.woodMat : mats.brickMat, x, 0.14, z, w, 0.28, d);
+        addPart(g, _gable1, mats.metalCorrugatedMat, x, 0.28, z, w * 1.06, 0.19, d * 1.06);
+        addPart(g, _box1, mats.darkConcreteMat, x + 0.085, 0.105, z + d / 2, 0.095, 0.19, 0.014);
+      } else {
+        addPart(g, _gable1, tarp, x, 0.015, z, w, 0.52, d);
+        addPart(g, _bevelBox1, mats.woodMat, x, 0.025, z, w * 0.94, 0.045, d * 0.86);
+      }
+    }
+    return g;
+  }
   addPart(g, _cone4, mats.amberAccentMat, -0.35, 0.22, -0.2, 0.32, 0.42, 0.32, Math.PI / 4);
   addPart(g, _cone4, mats.blueAccentMat, 0.32, 0.2, 0.25, 0.28, 0.38, 0.28, 0.2);
   addPart(g, _cyl1, mats.woodMat, 0, 0.45, -0.45, 0.03, 0.9, 0.03);
