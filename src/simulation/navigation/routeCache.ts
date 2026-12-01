@@ -3,6 +3,7 @@ import { WORLD_SCALE } from '../worldScale';
 import { tileKey } from './obstacleSystem';
 import { buildPedestrianGraph, PedestrianGraph } from './pedestrianGraph';
 import { buildRoadGraph, RoadGraph } from './roadGraph';
+import { smoothVehicleCornerPath } from './spatialSafety';
 import { findPedestrianPath, findRoadPath, PathResult } from './pathfinding';
 import {
   buildUrbanWorldRegistry,
@@ -107,27 +108,33 @@ export class UrbanNavigationCache {
   }
 
   public invalidateBrokenVehicleRoutes(vehicles: RoadVehicleSim[]): void {
-    for (const v of vehicles) {
-      if (!v.path || v.pathIndex >= v.path.length) continue;
-      for (let i = v.pathIndex; i < v.path.length; i++) {
-        const wp = v.path[i];
-        if (!this.roadGraph.nodes.has(tileKey(Math.round(wp.x), Math.round(wp.z)))) {
-          const curKey = tileKey(Math.round(v.x), Math.round(v.z));
-          const reroute =
-            this.roadGraph.nodes.has(curKey) && this.roadGraph.nodes.has(v.destTileKey)
-              ? this.getRoadPath(curKey, v.destTileKey)
-              : null;
-          if (reroute?.found && reroute.points.length >= 2) {
-            v.path = reroute.points;
-            v.pathIndex = 1;
-          } else {
-            v.path = [];
-            v.pathIndex = 0;
-          }
-          break;
-        }
-      }
+    for (const vehicle of vehicles) {
+      const currentKey = tileKey(Math.round(vehicle.x), Math.round(vehicle.z));
+      const remaining = vehicle.path.slice(vehicle.pathIndex);
+      const broken = !this.roadGraph.nodes.has(currentKey) || remaining.some(point =>
+        !this.roadGraph.nodes.has(tileKey(Math.round(point.x), Math.round(point.z))));
+      if (vehicle.routeBlocked || broken) this.replanVehicleRoute(vehicle);
     }
+  }
+
+  public replanVehicleRoute(vehicle: RoadVehicleSim, avoidFirstNeighbor?: string): boolean {
+    const currentKey = tileKey(Math.round(vehicle.x), Math.round(vehicle.z));
+    const route = this.getRoadPath(currentKey, vehicle.destTileKey, avoidFirstNeighbor);
+    if (!route.found) {
+      if (avoidFirstNeighbor === undefined) vehicle.routeBlocked = true;
+      return false;
+    }
+    if (avoidFirstNeighbor !== undefined && route.points.length > 1) {
+      const firstExit = route.points[1];
+      const direction = (firstExit.x - vehicle.x) * Math.sin(vehicle.yaw) +
+        (firstExit.z - vehicle.z) * Math.cos(vehicle.yaw);
+      if (direction < -0.15) return false;
+    }
+    vehicle.path = smoothVehicleCornerPath(route.points, vehicle.role);
+    vehicle.pathIndex = vehicle.path.length === 1 ? 0 : 1;
+    vehicle.routeBlocked = false;
+    vehicle.stoppedTime = 0;
+    return true;
   }
 
   public get cacheCount(): number {

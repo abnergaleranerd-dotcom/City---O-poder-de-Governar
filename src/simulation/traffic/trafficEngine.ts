@@ -7,19 +7,21 @@ import {
   TrafficSignalNode,
   TransitLine,
 } from '../../types/game';
-import { tileKey } from '../navigation/obstacleSystem';
+import { tileAt, tileKey } from '../navigation/obstacleSystem';
 import { UrbanNavigationCache } from '../navigation/routeCache';
 import {
   getVehicleObb,
   getVehiclePedestrianProbe,
   hasForwardVehicleConflict,
   testObbVsCircle,
+  testObbOverlap,
   IntersectionReservationMap,
   reconcileIntersectionReservations,
   releaseVehicleIntersectionReservations,
   smoothVehicleCornerPath,
   tryReserveIntersection,
   wouldVehicleOverlapAny,
+  vehicleTouchesSolid,
 } from '../navigation/spatialSafety';
 import { WORLD_SCALE } from '../worldScale';
 import { buildTransitLines, stepPublicTransport } from './publicTransport';
@@ -28,12 +30,38 @@ import { dispatchEmergencyIfNeeded, spawnPurposefulVehicle } from './vehicleRout
 
 // Keep the front of the longest vehicle clear of the turn, including braking distance.
 const JUNCTION_STOP_DISTANCE = 1.06;
-const JUNCTION_REQUEST_DISTANCE = JUNCTION_STOP_DISTANCE + 0.08;
 
 function lerpAngle(current: number, target: number, t: number): number {
   let diff = ((target - current + Math.PI) % (Math.PI * 2)) - Math.PI;
   if (diff < -Math.PI) diff += Math.PI * 2;
   return current + diff * Math.min(1, t);
+}
+
+/** Do not enter a junction without enough space for the whole vehicle on exit. */
+function canClearJunction(
+  vehicle: RoadVehicleSim,
+  junction: { x: number; z: number },
+  waypointIndex: number,
+  vehicles: RoadVehicleSim[],
+): boolean {
+  for (let index = waypointIndex + 1; index < vehicle.path.length; index++) {
+    const point = vehicle.path[index];
+    const dx = Math.round(point.x) - junction.x;
+    const dz = Math.round(point.z) - junction.z;
+    const distance = Math.hypot(dx, dz);
+    if (distance === 0) continue;
+    const clearance = 0.33 + getVehicleObb(vehicle).halfD;
+    const exitBody = getVehicleObb({
+      ...vehicle,
+      x: junction.x + dx / distance * clearance,
+      z: junction.z + dz / distance * clearance,
+      yaw: Math.atan2(dx, dz),
+    });
+    return !vehicles.some(other => other.id !== vehicle.id &&
+      Math.hypot(other.x - exitBody.x, other.z - exitBody.z) < 1.2 &&
+      testObbOverlap(exitBody, getVehicleObb(other), 0.015).overlap);
+  }
+  return true;
 }
 
 export interface TrafficSystemState {
@@ -71,10 +99,24 @@ export function stepTrafficEngine(
   if (state.simTime === undefined) state.simTime = 0;
 
   const roadGraph = navCache.roadGraph;
+  // A flooded road stays on the map and can reopen. A demolished road has no
+  // vehicle position to resume from, so explicitly cancel the affected trip.
+  state.vehicles = state.vehicles.filter(vehicle => {
+    const tile = tileAt(tiles, Math.round(vehicle.x), Math.round(vehicle.z));
+    return tile && tile.road !== 'none';
+  });
+  const activeVehicleIds = new Set(state.vehicles.map(vehicle => vehicle.id));
+  state.dispatches = state.dispatches.filter(dispatch => activeVehicleIds.has(dispatch.vehicleId));
+  for (const line of state.transitLines) {
+    line.activeBusIds = line.activeBusIds.filter(id => activeVehicleIds.has(id));
+  }
   if (roadGraph.nodes.size === 0) {
-    state.vehicles = [];
+    for (const vehicle of state.vehicles) {
+      vehicle.routeBlocked = true;
+      vehicle.speed = 0;
+      vehicle.braking = true;
+    }
     state.signals = [];
-    state.transitLines = [];
     state.reservedIntersections.clear();
     return;
   }
@@ -90,10 +132,10 @@ export function stepTrafficEngine(
   stepTrafficSignals(state.signals, physicalDt);
   const signalMap = new Map(state.signals.map((s) => [s.tileKey, s]));
 
-  // Target active vehicle pool: moderate, realistic Pilot Neighborhood & city flow
+  // Leave space between junctions for queues, especially on small road networks.
   const roadCount = roadGraph.nodes.size;
   const desiredCount = Math.min(
-    26,
+    Math.min(26, Math.max(4, Math.floor(roadCount / 7))),
     Math.max(4, Math.round((roadCount * 0.22 + citizens.length * 0.1) * timeConfig.trafficIntensity)),
   );
 
@@ -101,15 +143,15 @@ export function stepTrafficEngine(
 
   // A vehicle spawning at a stop or depot inside a junction needs the same
   // clearance as traffic entering from an adjacent tile.
-  const admit = (vehicle: RoadVehicleSim) => tryReserveIntersection(
-    state.reservedIntersections,
-    vehicle.originTileKey,
-    vehicle,
-    Math.sin(vehicle.yaw),
-    Math.cos(vehicle.yaw),
-    roadGraph.nodes,
-    state.simTime,
-  );
+  const admit = (vehicle: RoadVehicleSim) => {
+    if (vehicleTouchesSolid(getVehicleObb(vehicle), navCache.worldRegistry)) return false;
+    const origin = roadGraph.nodes.get(vehicle.originTileKey);
+    if (!origin?.isIntersection) return true;
+    return canClearJunction(vehicle, origin, 0, state.vehicles) && tryReserveIntersection(
+      state.reservedIntersections, origin.id, vehicle, Math.sin(vehicle.yaw),
+      Math.cos(vehicle.yaw), roadGraph.nodes, state.simTime,
+    );
+  };
   stepPublicTransport(state.transitLines, state.vehicles, citizens, navCache, admit);
   dispatchEmergencyIfNeeded(tiles, state.vehicles, state.dispatches, navCache, admit);
 
@@ -121,9 +163,6 @@ export function stepTrafficEngine(
     const v = spawnPurposefulVehicle(`veh_${idx}`, role, tiles, navCache, idx, state.vehicles, admit);
     if (v) state.vehicles.push(v);
   }
-  if (state.vehicles.length > desiredCount + 4) {
-    state.vehicles = state.vehicles.filter((v, i) => v.role !== 'commuter' || i < desiredCount);
-  }
 
   if (physicalDt <= 0) return;
 
@@ -132,13 +171,19 @@ export function stepTrafficEngine(
 
   for (const v of state.vehicles) {
     const currentRoadKey = tileKey(Math.round(v.x), Math.round(v.z));
-    if (!roadGraph.nodes.has(currentRoadKey)) {
+    if (!roadGraph.nodes.has(currentRoadKey) || v.routeBlocked) {
       releaseVehicleIntersectionReservations(state.reservedIntersections, v.id);
+      v.routeBlocked = true;
+      v.speed = 0;
+      v.braking = true;
+      v.waitingAtSignal = false;
+      v.waitingForCrosswalk = false;
+      surviving.push(v);
       continue;
     }
 
-    // Verify current road node or next waypoint is still valid road (never teleport off-road)
-    if (!v.path || v.path.length < 2 || v.pathIndex >= v.path.length) {
+    // A valid, traversed route can arrive. A disconnected route waits above.
+    if (v.pathIndex >= v.path.length) {
       let approachKey: string | undefined;
       for (let i = (v.path?.length ?? 0) - 2; i >= 0; i--) {
         const point = v.path[i];
@@ -156,32 +201,39 @@ export function stepTrafficEngine(
         const line = state.transitLines.find((l) => l.id === v.lineId);
         if (line && line.stopTileKeys.length >= 2) {
           const curIdx = Math.max(0, line.stopTileKeys.indexOf(v.destTileKey));
-          const nextIdx = (curIdx + 1) % line.stopTileKeys.length;
-          const nextRoute = continueRoute(line.stopTileKeys[nextIdx]);
-          if (nextRoute.found && nextRoute.points.length >= 2) {
-            v.originTileKey = v.destTileKey;
-            v.destTileKey = line.stopTileKeys[nextIdx];
+          for (let offset = 1; offset < line.stopTileKeys.length; offset++) {
+            const nextKey = line.stopTileKeys[(curIdx + offset) % line.stopTileKeys.length];
+            const nextRoute = continueRoute(nextKey);
+            if (!nextRoute.found || nextRoute.points.length < 2) continue;
+            v.originTileKey = currentRoadKey;
+            v.destTileKey = nextKey;
             v.path = smoothVehicleCornerPath(nextRoute.points, v.role);
             v.pathIndex = 1;
-            surviving.push(v);
-            continue;
+            break;
           }
+          v.speed = 0;
+          surviving.push(v);
+          continue;
         }
       }
 
       if (v.role === 'ambulance' || v.role === 'fire' || (v.role === 'police' && v.incidentTileKey)) {
         const disp = state.dispatches.find((d) => d.vehicleId === v.id);
         if (disp && !v.returningToBase) {
-          disp.status = 'returning';
-          v.returningToBase = true;
           const retRoute = continueRoute(v.originTileKey);
           if (retRoute.found && retRoute.points.length >= 2) {
+            disp.status = 'returning';
+            v.returningToBase = true;
             v.destTileKey = v.originTileKey;
             v.path = smoothVehicleCornerPath(retRoute.points, v.role);
             v.pathIndex = 1;
             surviving.push(v);
             continue;
           }
+          disp.status = 'on_scene';
+          v.speed = 0;
+          surviving.push(v);
+          continue;
         }
         state.dispatches = state.dispatches.filter((d) => d.vehicleId !== v.id);
         releaseVehicleIntersectionReservations(state.reservedIntersections, v.id);
@@ -197,20 +249,15 @@ export function stepTrafficEngine(
     let wp = v.path[v.pathIndex];
     let wpKey = tileKey(Math.round(wp.x), Math.round(wp.z));
     if (!roadGraph.nodes.has(wpKey)) {
-      const reroute = navCache.getRoadPath(currentRoadKey, v.destTileKey);
-      if (reroute.found && reroute.points.length >= 2) {
-        v.path = smoothVehicleCornerPath(reroute.points, v.role);
-        v.pathIndex = 1;
-        wp = v.path[v.pathIndex];
-        wpKey = tileKey(Math.round(wp.x), Math.round(wp.z));
-      } else {
+      if (!navCache.replanVehicleRoute(v)) {
+        releaseVehicleIntersectionReservations(state.reservedIntersections, v.id);
         v.speed = 0;
         v.braking = true;
-        v.stoppedTime += physicalDt;
-        if (v.stoppedTime < 4.0) surviving.push(v);
-        else releaseVehicleIntersectionReservations(state.reservedIntersections, v.id);
+        surviving.push(v);
         continue;
       }
+      wp = v.path[v.pathIndex];
+      wpKey = tileKey(Math.round(wp.x), Math.round(wp.z));
     }
 
     const dx = wp.x - v.x;
@@ -245,14 +292,15 @@ export function stepTrafficEngine(
         const node = roadGraph.nodes.get(key);
         if (!node?.isIntersection) continue;
         const distance = Math.hypot(node.x - v.x, node.z - v.z);
-        if (distance > JUNCTION_REQUEST_DISTANCE) break;
+        const stopDistance = JUNCTION_STOP_DISTANCE;
+        if (distance > stopDistance + 0.08) break;
         const aspect = getSignalAspectForDirection(signalMap.get(key), dirX, dirZ);
         const emergency = v.role === 'ambulance' || v.role === 'fire';
         const red = node.isSignalized && !emergency && aspect !== 'green' && distance > 0.5;
-        mustStopSignal = red && distance <= JUNCTION_STOP_DISTANCE;
+        mustStopSignal = red && distance <= stopDistance;
         if (!red) {
           committed = tryReserveIntersection(state.reservedIntersections, key, v, dirX, dirZ, roadGraph.nodes, state.simTime);
-          mustYieldIntersection = !committed && distance <= JUNCTION_STOP_DISTANCE;
+          mustYieldIntersection = !committed && distance <= stopDistance;
         }
         break;
       }
@@ -312,6 +360,14 @@ export function stepTrafficEngine(
 
     const candidate = { ...v, x: candX, z: candZ, yaw: candYaw };
     const candidateBody = getVehicleObb(candidate);
+    const intermediateBody = getVehicleObb({
+      ...v,
+      x: (v.x + candX) / 2,
+      z: (v.z + candZ) / 2,
+      yaw: lerpAngle(v.yaw, candYaw, 0.5),
+    });
+    const solidAtCandidate = vehicleTouchesSolid(candidateBody, navCache.worldRegistry) ||
+      vehicleTouchesSolid(intermediateBody, navCache.worldRegistry);
     const pedestrianAtCandidate = citizens.some(ped => !ped.insideBuildingId &&
       Math.abs(ped.x - candidateBody.x) < 0.8 && Math.abs(ped.z - candidateBody.z) < 0.8 &&
       testObbVsCircle(candidateBody, ped.x, ped.z, pedestrianRadius).overlap);
@@ -335,7 +391,7 @@ export function stepTrafficEngine(
     }
 
     if (
-      pedestrianAtCandidate || (!currentlyOverlapping && candOverlapping) ||
+      solidAtCandidate || pedestrianAtCandidate || (!currentlyOverlapping && candOverlapping) ||
       (currentlyOverlapping && candOverlapping && minDistCand <= minDistNow + 0.0005)
     ) {
       v.speed = 0;
@@ -351,25 +407,20 @@ export function stepTrafficEngine(
     surviving.push(v);
   }
 
-  // A queue that survives an entire signal cycle may be a physical gridlock.
-  // Replan one ambient trip by returning it to the spawn pool. Buses and active
-  // emergency dispatches keep their routes and passengers.
   if (state.simTime >= (state.nextGridlockRecoveryAt ?? 0)) {
-    const blockedBus = surviving.find(v => v.role === 'bus' && v.stoppedTime > 32);
-    const stalled = surviving.filter(v => v.stoppedTime > 32);
-    const recoverable = stalled.filter(v =>
-      v.role !== 'bus' && v.role !== 'fire' && v.role !== 'ambulance' && !v.incidentTileKey &&
-      stalled.some(other => other !== v && Math.hypot(other.x - v.x, other.z - v.z) < 1.5));
-    const toReplan = recoverable.sort((a, b) => {
-      if (!blockedBus) return b.stoppedTime - a.stoppedTime;
-      return Math.hypot(a.x - blockedBus.x, a.z - blockedBus.z) -
-        Math.hypot(b.x - blockedBus.x, b.z - blockedBus.z);
-    })[0];
-    if (toReplan) {
-      releaseVehicleIntersectionReservations(state.reservedIntersections, toReplan.id);
-      state.nextGridlockRecoveryAt = state.simTime + 5;
-      state.vehicles = surviving.filter(v => v !== toReplan);
-      return;
+    for (const vehicle of surviving) {
+      if (vehicle.stoppedTime <= 32 || vehicle.routeBlocked || vehicle.waitingForCrosswalk) continue;
+      const currentX = Math.round(vehicle.x);
+      const currentZ = Math.round(vehicle.z);
+      if (Math.hypot(vehicle.x - currentX, vehicle.z - currentZ) > 0.2) continue;
+      const blockedExit = vehicle.path.slice(vehicle.pathIndex).find(point =>
+        Math.round(point.x) !== currentX || Math.round(point.z) !== currentZ);
+      if (!blockedExit) continue;
+      if (navCache.replanVehicleRoute(vehicle, tileKey(Math.round(blockedExit.x), Math.round(blockedExit.z)))) {
+        releaseVehicleIntersectionReservations(state.reservedIntersections, vehicle.id);
+        state.nextGridlockRecoveryAt = state.simTime + 5;
+        break;
+      }
     }
   }
   state.vehicles = surviving;

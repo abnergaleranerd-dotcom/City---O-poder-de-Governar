@@ -41,13 +41,10 @@ export function buildRoadGraph(tiles: TileData[]): RoadGraph {
       }
     }
 
-    const north = tileAt(tiles, tile.x, tile.z - 1)?.road !== 'none';
-    const south = tileAt(tiles, tile.x, tile.z + 1)?.road !== 'none';
-    const east = tileAt(tiles, tile.x + 1, tile.z)?.road !== 'none';
-    const west = tileAt(tiles, tile.x - 1, tile.z)?.road !== 'none';
-
-    const hasNS = north || south;
-    const hasEW = east || west;
+    const hasNS = neighbors.some(neighbor =>
+      neighbor === tileKey(tile.x, tile.z - 1) || neighbor === tileKey(tile.x, tile.z + 1));
+    const hasEW = neighbors.some(neighbor =>
+      neighbor === tileKey(tile.x - 1, tile.z) || neighbor === tileKey(tile.x + 1, tile.z));
     const isIntersection = neighbors.length >= 3 || (hasNS && hasEW && neighbors.length >= 2);
     const isSignalized =
       neighbors.length >= 3 &&

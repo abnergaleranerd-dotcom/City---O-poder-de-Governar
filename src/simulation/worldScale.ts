@@ -93,7 +93,7 @@ export const WORLD_SCALE = {
   avenueAsphaltWidthU: 1.48, // 8.88 m avenue with median
   sidewalkWalkableOffsetTile: 0.445, // sits centered on sidewalk slab outside curb poles
   lampCurbGapU: 0.055, // pole distance outside asphalt edge (0.645u street / 0.795u ave)
-  signalCurbGapU: 0.06,
+  signalCornerOffsetU: 0.92, // Clear the turning envelope of long vehicles.
   busStopCurbGapU: 0.175, // shelter sits cleanly inside road sidewalk without protruding onto adjacent lots
   benchSeatHeightU: metersToWorld(0.46), // ~0.077u
   streetLampHeightU: metersToWorld(4.6), // ~0.77u

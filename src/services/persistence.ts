@@ -23,6 +23,44 @@ import {
 import type { EndGameOutcome } from '../types/game';
 
 const LOCAL_SAVE_KEY = 'city_tycoon_4d_save_v1';
+const LOCAL_RECOVERY_PREFIX = LOCAL_SAVE_KEY + '_recovery_';
+let pendingLocalRecovery = false;
+
+function recoveryKeys(): string[] {
+  const keys: string[] = [];
+  for (let index = 0; index < localStorage.length; index++) {
+    const key = localStorage.key(index);
+    if (key?.startsWith(LOCAL_RECOVERY_PREFIX)) keys.push(key);
+  }
+  return keys.sort().reverse();
+}
+
+/** Keep the exact rejected data. If storage is full, protect its original slot. */
+export function preserveRejectedLocalSave(): boolean {
+  pendingLocalRecovery = true;
+  try {
+    const raw = localStorage.getItem(LOCAL_SAVE_KEY);
+    if (raw !== null && !recoveryKeys().some(key => localStorage.getItem(key) === raw)) {
+      let timestamp = Date.now();
+      while (localStorage.getItem(LOCAL_RECOVERY_PREFIX + timestamp) !== null) timestamp++;
+      localStorage.setItem(LOCAL_RECOVERY_PREFIX + timestamp, raw);
+    }
+    pendingLocalRecovery = false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function getLocalSaveForRecovery(): string | null {
+  try {
+    if (pendingLocalRecovery) return localStorage.getItem(LOCAL_SAVE_KEY);
+    const latest = recoveryKeys()[0];
+    return latest ? localStorage.getItem(latest) : null;
+  } catch {
+    return null;
+  }
+}
 
 export interface CloudCitySummary {
   id: string;
@@ -70,7 +108,7 @@ function hasLocalStorage(): boolean {
 }
 
 export function saveCityLocal(snapshot: Record<string, unknown>): boolean {
-  if (!hasLocalStorage()) return false;
+  if (!hasLocalStorage() || (pendingLocalRecovery && !preserveRejectedLocalSave())) return false;
   try {
     localStorage.setItem(LOCAL_SAVE_KEY, JSON.stringify(snapshot));
     return true;
@@ -106,7 +144,7 @@ export function loadCityLocal(): Record<string, unknown> | null {
 }
 
 export function clearCityLocal(): void {
-  if (!hasLocalStorage()) return;
+  if (!hasLocalStorage() || (pendingLocalRecovery && !preserveRejectedLocalSave())) return;
   try {
     localStorage.removeItem(LOCAL_SAVE_KEY);
   } catch {

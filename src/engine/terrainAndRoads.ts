@@ -726,7 +726,7 @@ export function buildConnectedRoadNetwork(
     const roadW = isAve ? WORLD_SCALE.avenueAsphaltWidthU : WORLD_SCALE.streetAsphaltWidthU;
     const lampGap = WORLD_SCALE.lampCurbGapU;
     const busGap = WORLD_SCALE.busStopCurbGapU;
-    const sigGap = WORLD_SCALE.signalCurbGapU;
+    const sigOff = WORLD_SCALE.signalCornerOffsetU;
     const halfSpan = TILE_WORLD_SIZE / 2; // 1.0
     const armLen = (TILE_WORLD_SIZE - roadW) / 2;
 
@@ -847,9 +847,9 @@ export function buildConnectedRoadNetwork(
       }
       // Traffic light on corner
       trafficLightCoords.push({
-        wx: wx + roadW / 2 + sigGap,
+        wx: wx + sigOff,
         wy: baseY + 0.05,
-        wz: wz + roadW / 2 + sigGap,
+        wz: wz + sigOff,
       });
     } else if (degree === 2) {
       // Curve / corner sidewalk accent lamp

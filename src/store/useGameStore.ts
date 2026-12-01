@@ -79,7 +79,7 @@ import {
   recomputeCityGridMetrics,
   updateCitizenAttributesAndThoughts,
 } from '../simulation/tickEngine';
-import { clearCityLocal, loadCityLocalSafe, saveCityLocal } from '../services/persistence';
+import { clearCityLocal, loadCityLocalSafe, preserveRejectedLocalSave, saveCityLocal } from '../services/persistence';
 import { detectGraphicsCapabilities } from '../engine/graphicsConfig';
 import {
   applyTimePreset,
@@ -240,7 +240,7 @@ export interface ToastNotice {
 
 export interface GameState {
   civic: CivicState;
-  runCivicDays: (days: number) => void;
+  runCivicDays: (days: number, firstDayConstructionHours?: number) => void;
   toggleCivicPolicy: (policy: CivicPolicy) => void;
   civicAction: (x: number, z: number, action: 'drainage' | 'clean' | 'repair') => void;
 
@@ -1742,17 +1742,19 @@ export function hydrateFromSnapshot(snap: unknown) {
 }
 
 const localBootCheck = loadCityLocalSafe();
-const hydratedLocal =
-  localBootCheck.status === 'ok' && localBootCheck.snapshot
-    ? hydrateFromSnapshot(localBootCheck.snapshot)
-    : null;
+let hydratedLocal: ReturnType<typeof hydrateFromSnapshot> = null;
+if (localBootCheck.status === 'ok' && localBootCheck.snapshot) {
+  try {
+    hydratedLocal = hydrateFromSnapshot(localBootCheck.snapshot);
+  } catch {
+    // Preserve the save even when validation fails with an exception.
+  }
+}
 const hadCorruptedLocalSave =
   localBootCheck.status === 'corrupted' ||
   (localBootCheck.status === 'ok' && hydratedLocal === null);
 
-if (hadCorruptedLocalSave) {
-  clearCityLocal();
-}
+if (hadCorruptedLocalSave) preserveRejectedLocalSave();
 
 const bootState = hydratedLocal || buildFreshCityState();
 const detectedCaps = detectGraphicsCapabilities();
@@ -1851,7 +1853,7 @@ export const useGameStore = create<GameState>((set, get) => ({
   toast: hadCorruptedLocalSave
     ? {
         id: 'corrupted_save_recovery',
-        text: 'Salvamento local corrompido detectado. Uma nova administração segura foi iniciada.',
+        text: 'Não foi possível abrir o save local. O original foi preservado e pode ser baixado em Salvar e Gerenciar Cidades.',
         tone: 'warning',
       }
     : null,
@@ -2143,7 +2145,7 @@ export const useGameStore = create<GameState>((set, get) => ({
       cameraCommand: { ...cmd, nonce: Date.now() },
     })),
 
-  runCivicDays: (days) => {
+  runCivicDays: (days, firstDayConstructionHours) => {
     const state = get();
     if (!Number.isFinite(days) || days <= 0) return;
     days = Math.min(30,Math.floor(days));
@@ -2153,18 +2155,24 @@ export const useGameStore = create<GameState>((set, get) => ({
     const indicators = { ...state.indicators };
     let civic = state.civic;
     const news: NewsArticle[] = [];
+    let households = state.households;
+    let workplaces = state.workplaces;
     for (let i = 0; i < days; i++) {
+      const day = state.day + i;
+      if (firstDayConstructionHours !== undefined) {
+        stepBuildingLifecycles(tiles, i === 0 ? firstDayConstructionHours : 24, state.timeConfig.creativeInstantBuild);
+      }
       recomputeCityGridMetrics(tiles, economy, state.politics);
       const absoluteDay = (state.year-1)*360 + (state.month-1)*30 + state.day + i;
       const result = stepCivicDay(tiles, citizens, economy, indicators, civic, absoluteDay);
       civic = result.civic;
       for (const headline of result.alerts) news.unshift({ id: `civic_${absoluteDay}_${news.length}`, day: state.day+i, month: state.month, year: state.year, category: 'Cidade', headline, summary: 'Consulte Planejamento e selecione os lotes atingidos para agir.' });
+      const grid = recomputeCityGridMetrics(tiles, economy, state.politics);
+      indicators.housingCapacity = grid.housingCapacity;
+      indicators.housingDeficit = Math.max(0, indicators.population - grid.housingCapacity);
+      households = reconcileHouseholds(tiles, citizens, households, day, state.year, { includeUnhoused: true }, state.month);
+      workplaces = reconcileWorkplaces(tiles, citizens, day, state.year, state.month);
     }
-    const grid = recomputeCityGridMetrics(tiles, economy, state.politics);
-    indicators.housingCapacity = grid.housingCapacity;
-    indicators.housingDeficit = Math.max(0, indicators.population-grid.housingCapacity);
-    const households = reconcileHouseholds(tiles, citizens, state.households, state.day, state.year, {includeUnhoused:true}, state.month);
-    const workplaces = reconcileWorkplaces(tiles, citizens, state.day, state.year, state.month);
     set(s => ({ tiles, citizens, economy, indicators, civic, households, workplaces,
       news: [...news,...s.news].slice(0,40), gridVersion: s.gridVersion+1, thematicVersion: s.thematicVersion+1 }));
   },
@@ -2205,10 +2213,9 @@ export const useGameStore = create<GameState>((set, get) => ({
     const state = get();
     if (state.endGameReport || state.activeEvent) return;
     const hoursToAdvance = state.hourOfDay < 7 ? 7 - state.hourOfDay : 24 - state.hourOfDay + 7;
-    stepBuildingLifecycles(state.tiles, hoursToAdvance, state.timeConfig.creativeInstantBuild);
     const nextDay = state.day + 1;
     if (nextDay <= 30) {
-      get().runCivicDays(1);
+      get().runCivicDays(1, hoursToAdvance);
       set((s) => ({
         day: nextDay,
         hourOfDay: 7.0,
@@ -2226,13 +2233,9 @@ export const useGameStore = create<GameState>((set, get) => ({
     if (state.endGameReport || state.activeEvent) return;
     pendingNeedsCalendarHours = 0;
     const remainingDays = Math.max(1, 31 - state.day);
-    get().runCivicDays(remainingDays);
+    const hoursToAdvance = state.hourOfDay < 7 ? 7 - state.hourOfDay : 24 - state.hourOfDay + 7;
+    get().runCivicDays(remainingDays, hoursToAdvance);
     state = get();
-    stepBuildingLifecycles(
-      state.tiles,
-      remainingDays * 24,
-      state.timeConfig.creativeInstantBuild,
-    );
     let month = state.month + 1;
     let year = state.year;
     if (month > 12) {

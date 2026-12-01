@@ -951,8 +951,7 @@ export function createTrafficAndCitizenSystem(
       const nsAspect = getSignalAspectForDirection(sig, 0, 1);
       const ewAspect = getSignalAspectForDirection(sig, 1, 0);
 
-      const roadW = tile?.road === 'avenida' ? WORLD_SCALE.avenueAsphaltWidthU : WORLD_SCALE.streetAsphaltWidthU;
-      const sigOff = roadW / 2 + WORLD_SCALE.signalCurbGapU;
+      const sigOff = WORLD_SCALE.signalCornerOffsetU;
       const corners: Array<[number, number, 'green' | 'yellow' | 'red']> = [
         [wx - sigOff, wz - sigOff, nsAspect],
         [wx + sigOff, wz + sigOff, ewAspect],

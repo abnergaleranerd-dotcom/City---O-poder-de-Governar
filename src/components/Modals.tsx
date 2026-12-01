@@ -22,6 +22,7 @@ import {
   CloudCitySummary,
   CloudLegacySummary,
   deleteCityFromCloud,
+  getLocalSaveForRecovery,
   loadCitiesFromCloud,
   loadLegaciesFromCloud,
   saveCityLocal,
@@ -75,6 +76,19 @@ export const GameModals: React.FC = () => {
   const timeConfig = useGameStore((s) => s.timeConfig);
   const setTimeConfig = useGameStore((s) => s.setTimeConfig);
   const setTimePreset = useGameStore((s) => s.setTimePreset);
+
+  const hasRecoverySave = useMemo(() => showCloudModal && getLocalSaveForRecovery() !== null, [showCloudModal]);
+
+  const downloadRecovery = () => {
+    const raw = getLocalSaveForRecovery();
+    if (raw === null) return;
+    const url = URL.createObjectURL(new Blob([raw], { type: 'application/json' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'cidade-save-recuperacao.json';
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
 
   const gpuCaps = useMemo(() => detectGraphicsCapabilities(), []);
 
@@ -367,6 +381,16 @@ export const GameModals: React.FC = () => {
                   <span>Salvar Agora</span>
                 </button>
               </div>
+
+              {hasRecoverySave && (
+                <div className="bg-slate-950 border border-amber-800 rounded p-3.5 space-y-2">
+                  <div className="font-semibold text-slate-100">Recuperação de partida</div>
+                  <p className="text-xs text-slate-400">Um save local que não pôde ser aberto foi preservado neste navegador.</p>
+                  <button type="button" onClick={downloadRecovery} className="px-3 py-2 rounded bg-slate-700 hover:bg-slate-600 text-white text-xs font-semibold">
+                    Baixar save original
+                  </button>
+                </div>
+              )}
 
               {/* Firebase Cloud Saves */}
               <div className="bg-slate-950 border border-slate-800 rounded p-4 space-y-3">
