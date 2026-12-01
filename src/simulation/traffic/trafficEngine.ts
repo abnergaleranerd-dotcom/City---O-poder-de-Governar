@@ -24,6 +24,8 @@ import {
   vehicleTouchesSolid,
 } from '../navigation/spatialSafety';
 import { WORLD_SCALE } from '../worldScale';
+import { districtAt, type PatrolAssignment, type SafetyOccurrence } from '../civic/publicSafety';
+import { pavementSpeedFactor } from '../urban/roadMaintenance';
 import { buildTransitLines, stepPublicTransport } from './publicTransport';
 import { getSignalAspectForDirection, reconcileTrafficSignals, stepTrafficSignals } from './trafficSignals';
 import { dispatchEmergencyIfNeeded, spawnPurposefulVehicle } from './vehicleRoutes';
@@ -94,6 +96,8 @@ export function stepTrafficEngine(
   navCache: UrbanNavigationCache,
   physicalDt: number,
   timeConfig: GameTimeConfig,
+  patrol?: PatrolAssignment,
+  occurrences: SafetyOccurrence[] = [],
 ): void {
   if (!state.reservedIntersections) state.reservedIntersections = new Map();
   if (state.simTime === undefined) state.simTime = 0;
@@ -153,13 +157,19 @@ export function stepTrafficEngine(
     );
   };
   stepPublicTransport(state.transitLines, state.vehicles, citizens, navCache, admit);
-  dispatchEmergencyIfNeeded(tiles, state.vehicles, state.dispatches, navCache, admit);
+  dispatchEmergencyIfNeeded(tiles, state.vehicles, state.dispatches, navCache, admit, occurrences);
+  const activePatrols = () => state.vehicles.filter(v => v.role === 'police' && !v.incidentTileKey).length;
+  if (patrol && patrol.cars > activePatrols() && state.vehicles.length < desiredCount) {
+    const idx = state.spawnCursor++;
+    const vehicle = spawnPurposefulVehicle(`patrol_${idx}`, 'police', tiles, navCache, idx, state.vehicles, admit, patrol.district);
+    if (vehicle) state.vehicles.push(vehicle);
+  }
 
   let guard = 0;
   while (state.vehicles.length < desiredCount && guard < 8) {
     guard++;
     const idx = state.spawnCursor++;
-    const role = idx % 5 === 0 ? 'cargo' : idx % 11 === 0 ? 'police' : 'commuter';
+    const role = idx % 5 === 0 ? 'cargo' : !patrol && idx % 11 === 0 ? 'police' : 'commuter';
     const v = spawnPurposefulVehicle(`veh_${idx}`, role, tiles, navCache, idx, state.vehicles, admit);
     if (v) state.vehicles.push(v);
   }
@@ -324,7 +334,8 @@ export function stepTrafficEngine(
     v.braking = mustStopSignal || mustYieldIntersection || mustYieldPed || mustBrakeAhead;
 
     const nextNode = roadGraph.nodes.get(wpKey);
-    const roadLimit = nextNode?.speedLimit ?? WORLD_SCALE.vehicleSpeedsTile.ruaLimit;
+    const roadCondition = tileAt(tiles, Math.round(v.x), Math.round(v.z));
+    const roadLimit = (nextNode?.speedLimit ?? WORLD_SCALE.vehicleSpeedsTile.ruaLimit) * pavementSpeedFactor(roadCondition);
     let cornerFactor = 1.0;
     const nextWp = v.path[v.pathIndex + 1];
     if (nextWp && distToWp < 0.62) {

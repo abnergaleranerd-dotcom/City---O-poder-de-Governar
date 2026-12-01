@@ -1033,19 +1033,20 @@ export const RightInspector: React.FC = () => {
                       onClick={() => resolveLandConflict(tile.x, tile.z, 'mediate')}
                       className="w-full py-1.5 rounded bg-[#496B57] hover:bg-[#3A5645] text-[#F2F0E8] font-semibold"
                     >
-                      Mediar e Regularizar (R$ 45.000)
+                      Mediar e cadastrar (R$ 35.000)
                     </button>
                     <button
                       onClick={() => resolveLandConflict(tile.x, tile.z, 'housing')}
                       className="w-full py-1.5 rounded bg-[#3B6D8C] hover:bg-[#2F5973] text-[#F2F0E8] font-semibold"
                     >
-                      Construir Moradia Popular (R$ 95.000)
+                      Construir moradia social (R$ 155.000)
                     </button>
                     <button
                       onClick={() => resolveLandConflict(tile.x, tile.z, 'legal')}
+                      disabled={Boolean(tile.conflict.evictionRequestedDay)}
                       className="w-full py-1.5 rounded bg-[#F2F0E8] border border-[#CBC5B5] hover:border-[#283B49] font-medium"
                     >
-                      Encaminhar à Justiça (R$ 15.000)
+                      {tile.conflict.evictionRequestedDay ? 'Processo em andamento' : 'Pedir autorização de desocupação (R$ 15.000)'}
                     </button>
                   </div>
                 </div>

@@ -229,9 +229,8 @@ export function recomputeCityGridMetrics(
     tile.educationCoverage = Math.max(5, Math.min(100, Math.round(tile.educationCoverage)));
     tile.leisureCoverage = Math.max(5, Math.min(100, Math.round(tile.leisureCoverage)));
 
-    // Crime risk is inverse of safety + slightly affected by active conflicts
-    const conflictPenalty = tile.conflict ? tile.conflict.severity * 12 : 0;
-    tile.crimeRisk = Math.max(2, Math.min(95, Math.round(62 - tile.safetyCoverage * 0.58 + conflictPenalty)));
+    const activityPressure = tile.road === 'avenida' ? 5 : 0;
+    tile.crimeRisk = Math.max(2, Math.min(95, Math.round(62 - tile.safetyCoverage * 0.58 + activityPressure)));
 
     // Dynamic land valuation (Banco Imobiliário)
     const baseTerrainVal =
@@ -559,11 +558,12 @@ export function processMonthlyCycle(params: {
   year: number;
   cityName: string;
   hadDebtBefore: boolean;
+  occupationsAdvancedDaily?: boolean;
 }): MonthlySimulationResult {
   const tiles = params.tiles.map((t) => ({
     ...t,
     building: t.building ? { ...t.building } : null,
-    conflict: t.conflict ? { ...t.conflict, daysActive: t.conflict.daysActive + 30 } : null,
+    conflict: t.conflict ? { ...t.conflict, daysActive: t.conflict.daysActive + (params.occupationsAdvancedDaily && t.conflict.type === 'occupation' ? 0 : 30) } : null,
   }));
   const economy: EconomyState = {
     ...params.economy,
@@ -1117,7 +1117,7 @@ export function processMonthlyCycle(params: {
 
   // 7. Land Conflicts (housing-crisis driven) & Random Dilemmas
   if (!endGameReport) {
-    const crisisOccupation = maybeTriggerHousingOccupationEvent({
+    const crisisOccupation = params.occupationsAdvancedDaily ? null : maybeTriggerHousingOccupationEvent({
       tiles,
       indicators,
       homelessHouseholds: socialIndicators.homelessHouseholds ?? 0,
@@ -1126,7 +1126,7 @@ export function processMonthlyCycle(params: {
     if (crisisOccupation) {
       triggeredEvent = crisisOccupation;
     } else if (Math.random() < 0.3) {
-      triggeredEvent = generateDynamicEvent(tiles, indicators, economy, params.cityName);
+      triggeredEvent = generateDynamicEvent(tiles, indicators, economy, params.cityName, !params.occupationsAdvancedDaily);
     }
   }
 
@@ -1259,6 +1259,7 @@ function generateDynamicEvent(
   indicators: CityIndicators,
   economy: EconomyState,
   cityName: string,
+  allowRandomOccupation: boolean,
 ): GameEvent {
   const availableLots = tiles.filter(
     (t) => !t.building && t.road === 'none' && t.terrain !== 'waterfront' && !t.conflict,
@@ -1266,7 +1267,7 @@ function generateDynamicEvent(
   const roll = Math.random();
 
   // Land Conflict Event
-  if (roll < 0.25 && availableLots.length > 0 && (indicators.housingDeficit > 5 || Math.random() < 0.45)) {
+  if (allowRandomOccupation && roll < 0.25 && availableLots.length > 0 && (indicators.housingDeficit > 5 || Math.random() < 0.45)) {
     const target = availableLots[Math.floor(Math.random() * availableLots.length)];
     target.conflict = {
       id: `conf_${Date.now().toString(36)}`,
