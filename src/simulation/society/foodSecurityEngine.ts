@@ -1,4 +1,5 @@
 import { isBuildingUsable } from '../civic/civicEngine';
+import { getFoodCapacity, getFoodStock } from './foodSupply';
 import {
   BUILDING_CATALOG,
   CitizenAgent,
@@ -30,22 +31,12 @@ export function evaluateCityFoodSupply(tiles: TileData[], population: number): C
     const isWatered = b.watered || BUILDING_CATALOG[b.type].waterDemand === 0;
     if (!isPowered || !isWatered || !b.connectedRoad) continue;
 
-    if (b.type === 'mercado') {
+    const capacity = getFoodCapacity(t);
+    const stock = getFoodStock(t);
+    if (capacity > 0 && stock > 0) {
       operationalFoodStores++;
-      foodCapacity += 140 * b.level;
-    } else if (b.type === 'padaria') {
-      operationalFoodStores++;
-      foodCapacity += 75 * b.level;
-    } else if (b.type === 'restaurante') {
-      operationalFoodStores++;
-      foodCapacity += 65 * b.level;
-    } else if (b.type === 'restaurante_popular') {
-      operationalFoodStores++;
-      operationalPopularRestaurants++;
-      foodCapacity += 120 * b.level;
-    } else if (b.type === 'shopping') {
-      operationalFoodStores++;
-      foodCapacity += 180 * b.level;
+      if (b.type === 'restaurante_popular') operationalPopularRestaurants++;
+      foodCapacity += capacity * stock / 100;
     } else if (b.type === 'escola') {
       operationalSchools++;
     }
@@ -53,12 +44,12 @@ export function evaluateCityFoodSupply(tiles: TileData[], population: number): C
 
   const safePop = Math.max(30, population);
   const foodSupplyRatio =
-    operationalFoodStores === 0 ? 0.35 : Math.min(1.2, Math.max(0.45, foodCapacity / safePop));
+    operationalFoodStores === 0 ? 0.35 : Math.min(1.2, Math.max(0.35, foodCapacity / safePop));
   // Lower supply increases effective local food price pressure; strong supply eases prices slightly
   const localPriceMultiplier =
     operationalFoodStores === 0
       ? 1.28
-      : Number(Math.max(0.92, Math.min(1.32, 1.15 - foodSupplyRatio * 0.2)).toFixed(2));
+      : Number(Math.max(0.92, Math.min(1.32, 1.28 - foodSupplyRatio * 0.3)).toFixed(2));
 
   return {
     operationalFoodStores,

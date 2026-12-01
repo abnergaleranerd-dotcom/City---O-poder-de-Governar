@@ -1,6 +1,7 @@
 import { BUILDING_CATALOG, CitizenAgent, CityIndicators, EconomyState, TileData } from '../../types/game';
 import { districtAt, normalizeOccurrences, normalizePatrol, patrolMonthlyCost, stepSafetyOccurrences, type PatrolPlan, type SafetyOccurrence } from './publicSafety';
 import { stepPavement } from '../urban/roadMaintenance';
+import { getCitizenDistrict, normalizeFoodSupplyPlan, stepFoodSupply, type FoodSupplyPlan } from '../society/foodSupply';
 import { normalizeCivilDefense, runCivilDefense, type CivilDefensePlan } from './civilDefense';
 
 export type CivicPolicy = 'collection' | 'shelters' | 'foodAid' | 'audit' | 'prevention';
@@ -11,6 +12,7 @@ export interface CivicState {
   corruption: number;
   patrol: PatrolPlan;
   defense: CivilDefensePlan;
+  foodSupply: FoodSupplyPlan;
   occurrences: SafetyOccurrence[];
   policies: Record<CivicPolicy, boolean>;
   history: { day: number; flooded: number; displaced: number; food: number; influence: number; cost: number }[];
@@ -23,6 +25,7 @@ export interface CivicTile {
   floodDays: number;
   litter: number;
   food: number;
+  foodStock?: number;
   influence: number;
   incidents: number;
   pavement: number;
@@ -39,6 +42,7 @@ const clamp = (n: number, max = 100) => Math.max(0, Math.min(max, n));
 export function createCivicState(): CivicState {
   return { seed: 41729, rain: 0, forecast: 0, corruption: 15,
     defense: normalizeCivilDefense(undefined),
+    foodSupply: normalizeFoodSupplyPlan(undefined),
     patrol: { day: normalizePatrol(undefined), night: normalizePatrol(undefined) }, occurrences: [],
     policies: { collection: false, shelters: false, foodAid: false, audit: false, prevention: false }, history: [] };
 }
@@ -52,6 +56,7 @@ export function normalizeCivic(raw: unknown): CivicState {
   s.patrol = { day: normalizePatrol(r.patrol?.day), night: normalizePatrol(r.patrol?.night) };
   s.occurrences = normalizeOccurrences(r.occurrences);
   s.defense = normalizeCivilDefense(r.defense);
+  s.foodSupply = normalizeFoodSupplyPlan(r.foodSupply);
   s.history = Array.isArray(r.history) ? r.history.slice(-90).filter((h: any) => h && ['day','flooded','displaced','food','influence','cost'].every(k => Number.isFinite(h[k]) && h[k] >= 0)).map((h: any) => ({ day:h.day, flooded:h.flooded, displaced:h.displaced, food:h.food, influence:h.influence, cost:h.cost })) : [];
   return s;
 }
@@ -61,7 +66,12 @@ export function normalizeCivicTile(raw: unknown): CivicTile {
     const n = (raw as any)[k];
     if (Number.isFinite(n)) defaults[k] = clamp(n, k === 'depth' ? 3 : k === 'floodDays' ? 99999 : k === 'worksDays' ? 3 : k === 'pavingDays' ? 2 : 100);
   }
+  if (isFiniteFoodStock(raw)) defaults.foodStock = clamp(raw.foodStock);
   return defaults;
+}
+
+function isFiniteFoodStock(value: unknown): value is { foodStock: number } {
+  return !!value && typeof value === 'object' && 'foodStock' in value && typeof value.foodStock === 'number' && Number.isFinite(value.foodStock);
 }
 export function isBuildingUsable(tile: TileData): boolean {
   const b = tile.building;
@@ -155,6 +165,14 @@ export function stepCivicDay(tiles: TileData[], citizens: CitizenAgent[], econom
     safetySeed = (Math.imul(1664525, safetySeed) + 1013904223) >>> 0;
     return safetySeed / 4294967296;
   });
+  const priorSupplyDay = civic.foodSupply.day;
+  civic.foodSupply = stepFoodSupply(tiles, citizens, indicators.population, economy, civic.foodSupply, absoluteDay);
+  for (const tile of tiles) {
+    const district = civic.foodSupply.districts[districtAt(tile.x)];
+    if (!tile.civic || district.blockedShops === 0 || district.stock >= 30) continue;
+    const shortage = (30 - district.stock) / 30;
+    tile.civic.food = clamp(tile.civic.food + shortage * (district.emergencyMeals > 0 ? 1 : 3));
+  }
   const byKey = new Map(tiles.map(t => [`${t.x},${t.z}`,t]));
   const summary = civicSummary(tiles,indicators);
   const sheltered = civic.policies.shelters ? Math.min(summary.displaced,80) : 0;
@@ -165,7 +183,11 @@ export function stepCivicDay(tiles: TileData[], citizens: CitizenAgent[], econom
       citizen.path = []; citizen.targetBuildingId = null; citizen.behaviorState = 'SeekingHome';
       citizen.needs.housing = 10; citizen.thought = 'Minha casa foi atingida. Preciso de abrigo e de uma moradia segura.';
     }
-    if (civic.policies.foodAid && (!citizen.employedAtId || (home?.civic?.food ?? 0)>20)) citizen.needs.hunger = clamp((citizen.needs.hunger ?? 50)+15);
+    const foodDistrict = civic.foodSupply.districts[getCitizenDistrict(citizen)];
+    const receivesRelief = foodDistrict.emergencyMeals > 0;
+    if (receivesRelief || (civic.policies.foodAid && (!citizen.employedAtId || (home?.civic?.food ?? 0) > 20))) {
+      citizen.needs.hunger = clamp((citizen.needs.hunger ?? 50) + 15);
+    }
     if (!citizen.homeTileKey && civic.policies.shelters) citizen.needs.housing = Math.max(citizen.needs.housing,35);
     if (home) {
       citizen.happiness = clamp(citizen.happiness - (home.civic?.depth ?? 0)*2,100);
@@ -182,7 +204,7 @@ export function stepCivicDay(tiles: TileData[], citizens: CitizenAgent[], econom
   const recoveryCost = civic.defense.expenditure - priorRecoverySpending;
   civic.history.push({
     day: absoluteDay, flooded: summary.flooded, displaced: summary.displaced,
-    food: summary.food, influence: summary.influence, cost: cost + recoveryCost,
+    food: summary.food, influence: summary.influence, cost: cost + recoveryCost + (priorSupplyDay < absoluteDay ? civic.foodSupply.spent : 0),
   });
   civic.history = civic.history.slice(-90);
   return { civic, alerts };

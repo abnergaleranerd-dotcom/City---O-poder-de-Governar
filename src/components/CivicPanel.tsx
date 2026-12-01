@@ -15,6 +15,7 @@ export function CivicPanel() {
   const toggle = useGameStore(s => s.toggleCivicPolicy);
   const setPatrol = useGameStore(s => s.setPatrolAssignment);
   const setCivilDefenseActive = useGameStore(s => s.setCivilDefenseActive);
+  const setEmergencyFoodSupply = useGameStore(s => s.setEmergencyFoodSupply);
   const treasury = useGameStore(s => s.economy.treasury);
   const endGame = useGameStore(s => s.endGameReport);
   const defense = civic.defense;
@@ -53,6 +54,25 @@ export function CivicPanel() {
         </ul>
       </details>}
       {defense.expenditure > 0 && <p>Total da recuperação: R$ {defense.expenditure.toLocaleString('pt-BR')}</p>}
+    </section>
+    <section aria-label="Abastecimento por bairro" className="rounded border border-[#708B79] bg-[#F2F0E8] p-2.5 space-y-2">
+      <h4 className="font-semibold">Abastecimento por bairro</h4>
+      {civic.foodSupply.day > 0 && <table className="w-full text-[11px]">
+        <thead><tr><th scope="col">Bairro</th><th scope="col">Estoque</th><th scope="col">Sem entrega</th><th scope="col">Refeições</th></tr></thead>
+        <tbody>{civic.foodSupply.districts.map((district, index) => <tr key={DISTRICT_NAMES[index]}>
+          <th scope="row" className="text-left">{DISTRICT_NAMES[index]}</th>
+          <td className="text-center">{district.shops ? `${district.stock}%` : '—'}</td>
+          <td className="text-center">{district.blockedShops}</td>
+          <td className="text-center">{district.emergencyMeals.toLocaleString('pt-BR')}</td>
+        </tr>)}</tbody>
+      </table>}
+      {civic.foodSupply.day === 0 && <p>O primeiro relatório sai no próximo dia de jogo.</p>}
+      <p>Com a ordem ativa, bairros com entregas interrompidas e estoque baixo recebem refeições de emergência conforme o caixa.</p>
+      <button type="button" className={button} disabled={Boolean(endGame)} aria-pressed={civic.foodSupply.active}
+        onClick={() => setEmergencyFoodSupply(!civic.foodSupply.active)}>
+        {civic.foodSupply.active ? 'Suspender abastecimento emergencial' : 'Autorizar abastecimento emergencial'}
+      </button>
+      {civic.foodSupply.spent > 0 && <p>Gasto no último dia: R$ {civic.foodSupply.spent.toLocaleString('pt-BR')}.</p>}
     </section>
     <p>Chuva hoje: <b>{civic.rain} mm/dia</b> · Amanhã: <b>{civic.forecast} mm/dia</b></p>
     {civic.forecast >= 60 && <p role="status" className="text-red-700 font-semibold">Alerta de chuva forte. Acompanhe as áreas de risco e a capacidade dos abrigos.</p>}

@@ -1,4 +1,5 @@
 import { isBuildingUsable } from '../civic/civicEngine';
+import { getFoodCapacity, getFoodStock } from '../society/foodSupply';
 import {
   BUILDING_CATALOG,
   CitizenAgent,
@@ -84,7 +85,17 @@ export function stepCitizenNeeds(
     hungerDelta = foodRecoveryFactor > 0 ? 4.5 * h * foodRecoveryFactor : -1.2 * h;
     leisureDelta = 2.0 * h;
   } else if (b === 'Eating') {
-    hungerDelta = foodRecoveryFactor > 0 ? 48.0 * h * foodRecoveryFactor : 0;
+    const shopStock = tileUnder && getFoodCapacity(tileUnder) > 0 ? getFoodStock(tileUnder) / 100 : 1;
+    const communityMeal = hasMealAccess && tileUnder?.building?.type === 'restaurante_popular';
+    if (communityMeal) {
+      hungerDelta = 48 * h * shopStock;
+    } else if (foodRecoveryFactor > 0) {
+      const serving = fsScore >= 72 ? 55 : fsScore >= 50 ? 32 : 17;
+      const portion = 0.7 + Math.min(1, Math.max(0, provisionRatio)) * 0.3;
+      hungerDelta = serving * portion * shopStock * h;
+    } else {
+      hungerDelta = 0;
+    }
     leisureDelta = 6.0 * h;
   } else if (b === 'Working' || b === 'Studying') {
     energyDelta = -4.8 * h;

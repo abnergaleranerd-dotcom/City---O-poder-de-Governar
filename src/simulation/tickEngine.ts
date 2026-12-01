@@ -204,7 +204,6 @@ export function recomputeCityGridMetrics(
         jobsTotal += Math.round(def.jobsProvided * lvlMult * condMult);
       } else if (builtOperational) {
         housingCapacity += Math.round(def.housingCapacity * 0.45 * condMult);
-        jobsTotal += Math.round(def.jobsProvided * 0.45 * condMult);
       }
       urbanTileCount++;
     }

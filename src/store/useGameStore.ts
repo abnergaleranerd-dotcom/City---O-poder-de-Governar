@@ -251,6 +251,7 @@ export interface GameState {
   setDevelopmentZone: (x: number, z: number, zone: ZoningType) => void;
   maintainRoad: (x: number, z: number, repair: RoadRepair) => void;
   setCivilDefenseActive: (active: boolean) => void;
+  setEmergencyFoodSupply: (active: boolean) => void;
   requestOccupationClearance: (x: number, z: number) => void;
   dispatchOccupationClearance: (x: number, z: number) => void;
   respondToOccurrence: (id: string) => void;
@@ -2195,6 +2196,18 @@ export const useGameStore = create<GameState>((set, get) => ({
     });
   },
 
+  setEmergencyFoodSupply: (active) => {
+    const state = get();
+    if (state.endGameReport || typeof active !== 'boolean' || state.civic.foodSupply.active === active) return;
+    set({
+      civic: { ...state.civic, foodSupply: { ...state.civic.foodSupply, active } },
+      decisionLogs: [...state.decisionLogs, {
+        day: state.day, year: state.year,
+        text: active ? 'Abastecimento emergencial autorizado.' : 'Novas distribuições emergenciais suspensas.',
+      }],
+    });
+  },
+
   maintainRoad: (x, z, repair) => {
     const state = get();
     const tile = getTile(state.tiles, x, z);
@@ -2282,7 +2295,7 @@ export const useGameStore = create<GameState>((set, get) => ({
       const absoluteDay = (state.year-1)*360 + (state.month-1)*30 + state.day + i;
       const result = stepCivicDay(tiles, citizens, economy, indicators, civic, absoluteDay);
       civic = result.civic;
-      for (const headline of result.alerts) news.unshift({ id: `civic_${absoluteDay}_${news.length}`, day: state.day+i, month: state.month, year: state.year, category: 'Cidade', headline, summary: 'Acompanhe a resposta da Defesa Civil na aba Planejamento.' });
+      for (const headline of result.alerts) news.unshift({ id: `civic_${absoluteDay}_${news.length}`, day: state.day+i, month: state.month, year: state.year, category: 'Cidade', headline, summary: 'Acompanhe a resposta pelo painel da Defesa Civil.' });
       const grid = recomputeCityGridMetrics(tiles, economy, state.politics);
       indicators.housingCapacity = grid.housingCapacity;
       indicators.housingDeficit = Math.max(0, indicators.population - grid.housingCapacity);
