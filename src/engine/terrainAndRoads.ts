@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
   GRID_SIZE,
   TILE_WORLD_SIZE,
@@ -298,7 +299,7 @@ export function createContinuousTerrain(
     vertexColors: true,
     map: textures.terrain.map,
     normalMap: textures.terrain.normalMap,
-    normalScale: new THREE.Vector2(0.85, 0.85),
+    normalScale: new THREE.Vector2(0.45, 0.45),
     roughnessMap: textures.terrain.roughnessMap,
     roughness: 0.92,
     metalness: 0.02,
@@ -351,13 +352,13 @@ export function createContinuousTerrain(
   scene.add(hitPlaneInst);
   scene.add(gridOverlayInst);
 
-  const colGrass = new THREE.Color(0x527d41);
-  const colFertile = new THREE.Color(0x5d8d45);
-  const colHill = new THREE.Color(0x63784e);
+  const colGrass = new THREE.Color(0x60904d);
+  const colFertile = new THREE.Color(0x78a85b);
+  const colHill = new THREE.Color(0x728952);
   const colRock = new THREE.Color(0x6c6e66);
   const colSand = new THREE.Color(0xcab68b);
   const colEarth = new THREE.Color(0x74624a);
-  const colUrban = new THREE.Color(0x6b7760);
+  const colUrban = new THREE.Color(0x82926b);
   const tmpColor = new THREE.Color();
 
   const updateTerrainForTiles = (tiles: TileData[]) => {
@@ -578,9 +579,110 @@ export interface RoadLampGeoms {
   bulbGeo: THREE.BufferGeometry;
 }
 
+const ROAD_DIRECTIONS = [[0, -1], [1, 0], [0, 1], [-1, 0]] as const;
+
+function roadWidth(road: TileData['road']): number {
+  return road === 'avenida' ? WORLD_SCALE.avenueAsphaltWidthU : WORLD_SCALE.streetAsphaltWidthU;
+}
+
+interface RoadOutlinePoint {
+  point: THREE.Vector2;
+  onSeam: boolean;
+}
+
+function roundedRoadOutline(halfWidth: number, connectionWidths: number[]): RoadOutlinePoint[] {
+  const halfTile = TILE_WORLD_SIZE / 2;
+  const anchors: RoadOutlinePoint[] = [];
+  for (let side = 0; side < 4; side++) {
+    const [dx, dz] = ROAD_DIRECTIONS[side];
+    const addAnchor = (right: number, forward: number, onSeam: boolean) => {
+      anchors.push({ point: new THREE.Vector2(-dz * right + dx * forward, dx * right + dz * forward), onSeam });
+    };
+    const opening = connectionWidths[side];
+    // One corner between this side and the next. Seams must keep their full width.
+    if (opening > 0) {
+      addAnchor(-opening, halfTile, true);
+      addAnchor(opening, halfTile, true);
+    }
+    addAnchor(halfWidth, halfWidth, false);
+  }
+
+  const outline: RoadOutlinePoint[] = [];
+  anchors.forEach((anchor, index) => {
+    if (anchor.onSeam) {
+      outline.push(anchor);
+      return;
+    }
+    const before = anchors[(index + anchors.length - 1) % anchors.length].point;
+    const after = anchors[(index + 1) % anchors.length].point;
+    const lead = anchor.point.clone().lerp(before, Math.min(0.44, 0.16 / anchor.point.distanceTo(before)));
+    const exit = anchor.point.clone().lerp(after, Math.min(0.44, 0.16 / anchor.point.distanceTo(after)));
+    for (let step = 0; step <= 4; step++) {
+      const t = step / 4;
+      const point = new THREE.Vector2()
+        .addScaledVector(lead, (1 - t) ** 2)
+        .addScaledVector(anchor.point, 2 * t * (1 - t))
+        .addScaledVector(exit, t ** 2);
+      outline.push({ point, onSeam: false });
+    }
+  });
+  return outline;
+}
+
+/** Returns world-space visual surfaces. Road graph and collision offsets use the tile topology. */
+export function createRoadTileSurfaces(tiles: TileData[], tile: TileData) {
+  const width = roadWidth(tile.road);
+  const connections = ROAD_DIRECTIONS.map(([dx, dz]) => {
+    const x = tile.x + dx;
+    const z = tile.z + dz;
+    if (x < 0 || x >= GRID_SIZE || z < 0 || z >= GRID_SIZE) return 0;
+    const neighbor = tiles[z * GRID_SIZE + x];
+    return neighbor.road === 'none' ? 0 : (width + roadWidth(neighbor.road)) / 4;
+  });
+  const outline = roundedRoadOutline(width / 2, connections);
+  const lip = 0.042;
+  const outer = roundedRoadOutline(width / 2 + lip, connections.map((w) => w ? w + lip : 0));
+  const [wx, wz] = tileToWorld(tile.x, tile.z);
+  const padY = getTilePadElevation(tile);
+  const asphaltY = padY + 0.058;
+  const pavement = new THREE.ShapeGeometry(new THREE.Shape(outline.map(({ point }) => new THREE.Vector2(point.x, -point.y))));
+  pavement.rotateX(-Math.PI / 2);
+  pavement.translate(wx, asphaltY, wz);
+
+  const pavementPositions = pavement.getAttribute('position');
+  const pavementUvs = pavement.getAttribute('uv');
+  for (let i = 0; i < pavementPositions.count; i++) {
+    pavementUvs.setXY(i, pavementPositions.getX(i) * 0.5, -pavementPositions.getZ(i) * 0.5);
+  }
+
+  const curbPositions: number[] = [];
+  const curbNormals: number[] = [];
+  const curbUvs: number[] = [];
+  const curbIndices: number[] = [];
+  outline.forEach(({ point }, index) => {
+    const curbPoint = outer[index].point;
+    curbPositions.push(wx + point.x, asphaltY, wz + point.y, wx + curbPoint.x, padY + 0.079, wz + curbPoint.y);
+    curbNormals.push(0, 1, 0, 0, 1, 0);
+    curbUvs.push(point.x, point.y, curbPoint.x, curbPoint.y);
+
+    const nextIndex = (index + 1) % outline.length;
+    if (!outline[index].onSeam || !outline[nextIndex].onSeam) {
+      const i = index * 2;
+      const j = nextIndex * 2;
+      curbIndices.push(i, j, i + 1, j, j + 1, i + 1);
+    }
+  });
+  const curb = new THREE.BufferGeometry();
+  curb.setAttribute('position', new THREE.Float32BufferAttribute(curbPositions, 3));
+  curb.setAttribute('normal', new THREE.Float32BufferAttribute(curbNormals, 3));
+  curb.setAttribute('uv', new THREE.Float32BufferAttribute(curbUvs, 2));
+  curb.setIndex(curbIndices);
+  return { pavement, curb };
+}
+
 /**
  * Builds connected seamless asphalt segments, curbs, sidewalks, crosswalks,
- * streetlights, traffic lights, storm drains, and avenue bus stops.
+ * streetlights and avenue bus stops.
  */
 export function buildConnectedRoadNetwork(
   targetGroup: THREE.Group,
@@ -599,7 +701,7 @@ export function buildConnectedRoadNetwork(
     normalMap: textures.asphalt.normalMap,
     normalScale: new THREE.Vector2(0.75, 0.75),
     roughnessMap: textures.asphalt.roughnessMap,
-    color: transitBudget < 0.75 ? 0xb8bec6 : 0xffffff,
+    color: transitBudget < 0.75 ? 0xa8adb1 : 0xd5d9de,
     roughness: 0.85,
     metalness: 0.06,
   });
@@ -609,14 +711,14 @@ export function buildConnectedRoadNetwork(
     normalMap: textures.concrete.normalMap,
     normalScale: new THREE.Vector2(0.65, 0.65),
     roughnessMap: textures.concrete.roughnessMap,
-    color: transitBudget < 0.75 ? 0xbab6ac : 0xe2e6eb,
+    color: transitBudget < 0.75 ? 0xbab3a5 : 0xe2dacb,
     roughness: 0.84,
     metalness: 0.03,
   });
 
   const curbMat = new THREE.MeshStandardMaterial({
-    color: 0xcbd5e1,
-    roughness: 0.78,
+    color: 0xc0b8a8,
+    roughness: 0.86,
     metalness: 0.05,
   });
 
@@ -643,18 +745,6 @@ export function buildConnectedRoadNetwork(
     metalness: 0.78,
   });
 
-  const greenSignalMat = new THREE.MeshStandardMaterial({
-    color: 0x22c55e,
-    emissive: new THREE.Color(0x16a34a),
-    emissiveIntensity: 0.85,
-  });
-
-  const redSignalMat = new THREE.MeshStandardMaterial({
-    color: 0xef4444,
-    emissive: new THREE.Color(0xdc2626),
-    emissiveIntensity: 0.7,
-  });
-
   // Count road tiles to size instanced furniture pools
   const roadTiles: TileData[] = [];
   for (const t of tiles) {
@@ -670,21 +760,18 @@ export function buildConnectedRoadNetwork(
         whitePaintMat.dispose();
         medianGrassMat.dispose();
         poleMat.dispose();
-        greenSignalMat.dispose();
-        redSignalMat.dispose();
       },
     };
   }
 
   // Gather instance transforms for sidewalks, asphalt strips, markings, and props
   const sidewalkMatrices: THREE.Matrix4[] = [];
-  const asphaltMatrices: THREE.Matrix4[] = [];
+  const asphaltPieces: THREE.BufferGeometry[] = [];
   const yellowMatrices: THREE.Matrix4[] = [];
   const whiteMatrices: THREE.Matrix4[] = [];
-  const curbMatrices: THREE.Matrix4[] = [];
+  const curbPieces: THREE.BufferGeometry[] = [];
   const medianMatrices: THREE.Matrix4[] = [];
   const lampPostCoords: { wx: number; wy: number; wz: number; rotY: number }[] = [];
-  const trafficLightCoords: { wx: number; wy: number; wz: number }[] = [];
   const busStopCoords: { wx: number; wy: number; wz: number; rotY: number }[] = [];
 
   const dummy = new THREE.Object3D();
@@ -723,37 +810,13 @@ export function buildConnectedRoadNetwork(
     // Sidewalk base slab filling full 2x2 footprint cleanly
     pushBox(sidewalkMatrices, wx, baseY + 0.025, wz, TILE_WORLD_SIZE, 0.05, TILE_WORLD_SIZE);
 
-    const roadW = isAve ? WORLD_SCALE.avenueAsphaltWidthU : WORLD_SCALE.streetAsphaltWidthU;
+    const roadW = roadWidth(tile.road);
     const lampGap = WORLD_SCALE.lampCurbGapU;
     const busGap = WORLD_SCALE.busStopCurbGapU;
-    const sigOff = WORLD_SCALE.signalCornerOffsetU;
-    const halfSpan = TILE_WORLD_SIZE / 2; // 1.0
-    const armLen = (TILE_WORLD_SIZE - roadW) / 2;
-
-    // Central asphalt square (connects seamlessly to neighbors)
-    pushBox(asphaltMatrices, wx, baseY + 0.042, wz, roadW, 0.032, roadW);
-
-    // Directional asphalt arms to tile border (no artificial gap!)
-    if (n) {
-      pushBox(asphaltMatrices, wx, baseY + 0.042, wz - (roadW / 2 + armLen / 2), roadW, 0.032, armLen + 0.02);
-    } else {
-      pushBox(curbMatrices, wx, baseY + 0.052, wz - roadW / 2 - 0.03, roadW + 0.08, 0.04, 0.06);
-    }
-    if (s) {
-      pushBox(asphaltMatrices, wx, baseY + 0.042, wz + (roadW / 2 + armLen / 2), roadW, 0.032, armLen + 0.02);
-    } else {
-      pushBox(curbMatrices, wx, baseY + 0.052, wz + roadW / 2 + 0.03, roadW + 0.08, 0.04, 0.06);
-    }
-    if (w) {
-      pushBox(asphaltMatrices, wx - (roadW / 2 + armLen / 2), baseY + 0.042, wz, armLen + 0.02, 0.032, roadW);
-    } else {
-      pushBox(curbMatrices, wx - roadW / 2 - 0.03, baseY + 0.052, wz, 0.06, 0.04, roadW + 0.08);
-    }
-    if (e) {
-      pushBox(asphaltMatrices, wx + (roadW / 2 + armLen / 2), baseY + 0.042, wz, armLen + 0.02, 0.032, roadW);
-    } else {
-      pushBox(curbMatrices, wx + roadW / 2 + 0.03, baseY + 0.052, wz, 0.06, 0.04, roadW + 0.08);
-    }
+    const halfSpan = TILE_WORLD_SIZE / 2;
+    const { pavement, curb } = createRoadTileSurfaces(tiles, tile);
+    asphaltPieces.push(pavement);
+    curbPieces.push(curb);
 
     // Center markings, medians & crosswalks
     const isStraightNS = (n || s) && !w && !e;
@@ -845,12 +908,6 @@ export function buildConnectedRoadNetwork(
           pushBox(whiteMatrices, wx + halfSpan - 0.16, baseY + 0.061, wz + bz, 0.24, 0.004, 0.08);
         }
       }
-      // Traffic light on corner
-      trafficLightCoords.push({
-        wx: wx + sigOff,
-        wy: baseY + 0.05,
-        wz: wz + sigOff,
-      });
     } else if (degree === 2) {
       // Curve / corner sidewalk accent lamp
       if ((tile.x + tile.z) % 2 === 0) {
@@ -884,8 +941,18 @@ export function buildConnectedRoadNetwork(
   };
 
   addInstancedBoxes(sidewalkMatrices, sidewalkMat, true, false);
-  addInstancedBoxes(asphaltMatrices, asphaltMat, true, false);
-  addInstancedBoxes(curbMatrices, curbMat, true, false);
+  const roadGeometries = [
+    [asphaltPieces, asphaltMat],
+    [curbPieces, curbMat],
+  ] as const;
+  const surfaces = roadGeometries.map(([pieces, material]) => {
+    const geometry = mergeGeometries(pieces)!;
+    pieces.forEach((piece) => piece.dispose());
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.receiveShadow = true;
+    targetGroup.add(mesh);
+    return mesh;
+  });
   addInstancedBoxes(yellowMatrices, yellowPaintMat, false, false);
   addInstancedBoxes(whiteMatrices, whitePaintMat, false, false);
   addInstancedBoxes(medianMatrices, medianGrassMat, true, false);
@@ -945,41 +1012,6 @@ export function buildConnectedRoadNetwork(
     }
   }
 
-  // Instanced Traffic Lights at intersections
-  if (trafficLightCoords.length > 0) {
-    const tPoleInst = new THREE.InstancedMesh(_cyl1, poleMat, trafficLightCoords.length);
-    const tBoxInst = new THREE.InstancedMesh(_box1, poleMat, trafficLightCoords.length);
-    const tGreenInst = new THREE.InstancedMesh(_box1, greenSignalMat, trafficLightCoords.length);
-    const tRedInst = new THREE.InstancedMesh(_box1, redSignalMat, trafficLightCoords.length);
-    trafficLightCoords.forEach((tl, idx) => {
-      dummy.position.set(tl.wx, tl.wy + 0.34, tl.wz);
-      dummy.rotation.set(0, 0, 0);
-      dummy.scale.set(0.026, 0.68, 0.026);
-      dummy.updateMatrix();
-      tPoleInst.setMatrixAt(idx, dummy.matrix);
-
-      dummy.position.set(tl.wx, tl.wy + 0.62, tl.wz);
-      dummy.scale.set(0.08, 0.18, 0.08);
-      dummy.updateMatrix();
-      tBoxInst.setMatrixAt(idx, dummy.matrix);
-
-      dummy.position.set(tl.wx - 0.044, tl.wy + 0.57, tl.wz);
-      dummy.scale.set(0.015, 0.04, 0.04);
-      dummy.updateMatrix();
-      tGreenInst.setMatrixAt(idx, dummy.matrix);
-
-      dummy.position.set(tl.wx, tl.wy + 0.66, tl.wz - 0.044);
-      dummy.scale.set(0.04, 0.04, 0.015);
-      dummy.updateMatrix();
-      tRedInst.setMatrixAt(idx, dummy.matrix);
-    });
-    tPoleInst.instanceMatrix.needsUpdate = true;
-    tBoxInst.instanceMatrix.needsUpdate = true;
-    tGreenInst.instanceMatrix.needsUpdate = true;
-    tRedInst.instanceMatrix.needsUpdate = true;
-    targetGroup.add(tPoleInst, tBoxInst, tGreenInst, tRedInst);
-  }
-
   // Instanced Bus Stops along Avenues
   if (busStopCoords.length > 0) {
     const shelterRoofInst = new THREE.InstancedMesh(_box1, mats.glassMat, busStopCoords.length);
@@ -1006,6 +1038,7 @@ export function buildConnectedRoadNetwork(
       while (targetGroup.children.length > 0) {
         targetGroup.remove(targetGroup.children[0]);
       }
+      for (const surface of surfaces) surface.geometry.dispose();
       asphaltMat.dispose();
       sidewalkMat.dispose();
       curbMat.dispose();
@@ -1013,8 +1046,6 @@ export function buildConnectedRoadNetwork(
       whitePaintMat.dispose();
       medianGrassMat.dispose();
       poleMat.dispose();
-      greenSignalMat.dispose();
-      redSignalMat.dispose();
     },
   };
 }

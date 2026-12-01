@@ -30,10 +30,10 @@ import {
   LOCAL_ASSET_MANIFEST,
   detectGraphicsCapabilities,
   getQualityProfile,
-  normalizeLoadedAsset,
 } from './assetLoader';
 import { createProceduralTextures } from './proceduralTextures';
 import {
+  batchBuildingMeshes,
   buildConflictMarkerMesh,
   buildProceduralBuildingMesh,
   createBuildingMaterialLibrary,
@@ -199,12 +199,12 @@ export const CityViewport: React.FC = () => {
     const initW = Math.max(1, container.clientWidth);
     const initH = Math.max(1, container.clientHeight);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.08;
+    renderer.toneMapping = THREE.AgXToneMapping;
+    renderer.toneMappingExposure = 1.18;
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, profile.pixelRatioCap));
     renderer.setSize(initW, initH);
     renderer.shadowMap.enabled = profile.shadowsEnabled;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
 
     const canvas = renderer.domElement;
     canvas.style.display = 'block';
@@ -256,7 +256,7 @@ export const CityViewport: React.FC = () => {
     }
 
     const camera = new THREE.PerspectiveCamera(42, initW / initH, 0.4, 280);
-    camera.position.set(24, 23, 24);
+    camera.position.set(13, 12, 17);
 
     const controls = new OrbitControls(camera, canvas);
     controls.enableDamping = !isSoftwareGl;
@@ -281,7 +281,7 @@ export const CityViewport: React.FC = () => {
     }
 
     // 4. Outdoor Sun, Sky Hemisphere & Rim Lighting
-    const hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x3b4d34, 0.82);
+    const hemiLight = new THREE.HemisphereLight(0xdbeeff, 0x81755a, 0.94);
     scene.add(hemiLight);
 
     const sunLight = new THREE.DirectionalLight(0xfff4de, 1.9);
@@ -297,7 +297,8 @@ export const CityViewport: React.FC = () => {
     sunLight.shadow.camera.top = d;
     sunLight.shadow.camera.bottom = -d;
     sunLight.shadow.bias = -0.00045;
-    sunLight.shadow.normalBias = 0.025;
+    sunLight.shadow.normalBias = 0.015;
+    sunLight.shadow.radius = 2.2;
     scene.add(sunLight);
 
     const rimLight = new THREE.DirectionalLight(0xbfdbfe, 0.38);
@@ -784,10 +785,9 @@ export const CityViewport: React.FC = () => {
       initialState.tiles,
       initialState.economy.budgetTransit,
     );
-    let tileSyncCounter = 0;
     const tileVisualCache = new Map<
       number,
-      { signature: string; group: THREE.Object3D; serial: number }
+      { signature: string; group: THREE.Group; dispose?: () => void }
     >();
 
     const computeTileVisualSignature = (tile: TileData): string => {
@@ -796,9 +796,9 @@ export const CityViewport: React.FC = () => {
         const stage = b.constructionStage ?? 'operational';
         const progressBucket =
           stage === 'operational' ? 10 : Math.round((b.constructionProgress ?? 100) / 10);
-        const poor = b.condition < 48 || tile.pollution > 36 ? '1' : '0';
-        const consBucket = `${b.conservationState ?? ''}:${Math.floor((b.condition ?? 90) / 25)}:${(b.floodDamage ?? 0)>=100}`;
-        return `B:${b.id}:${b.type}:${b.level}:${b.rotation}:${stage}:${progressBucket}:${b.powered ? 1 : 0}:${b.watered ? 1 : 0}:${poor}:${consBucket}:${tile.plannedDistrict ? 1 : 0}`;
+        const condition = b.condition ?? 90;
+        const appearanceBand = condition < 15 ? 3 : condition < 35 ? 2 : condition < 48 ? 1 : 0;
+        return `B:${b.id}:${b.type}:${b.level}:${b.rotation}:${stage}:${progressBucket}:${b.powered ? 1 : 0}:${b.watered ? 1 : 0}:${appearanceBand}:${tile.pollution > 36}:${b.conservationState ?? ''}:${(b.floodDamage ?? 0) >= 100}`;
       }
       if (tile.conflict) {
         return `C:${tile.conflict.id}`;
@@ -855,9 +855,7 @@ export const CityViewport: React.FC = () => {
 
         if (cached) {
           buildingsGroup.remove(cached.group);
-          if (cached.group.userData?.isClonedGltf) {
-            assetManager.releaseInstance(cached.group);
-          }
+          cached.dispose?.();
           tileVisualCache.delete(idx);
         }
 
@@ -883,89 +881,9 @@ export const CityViewport: React.FC = () => {
           if ((b.floodDamage ?? 0)>=100) bGroup.scale.y=0.12;
           bGroup.position.set(wx, padY, wz);
           bGroup.rotation.y = b.rotation * (Math.PI / 2);
-          bGroup.traverse((child) => {
-            if ((child as THREE.Mesh).isMesh) {
-              const m = child as THREE.Mesh;
-              if (m.material !== mats.shadowPlaneMat) {
-                m.castShadow = profile.shadowsEnabled;
-                m.receiveShadow = profile.shadowsEnabled;
-              }
-            }
-          });
+          const dispose = batchBuildingMeshes(bGroup, profile.shadowsEnabled);
           buildingsGroup.add(bGroup);
-
-          const tileSerial = ++tileSyncCounter;
-          tileVisualCache.set(idx, {
-            signature: nextSig,
-            group: bGroup,
-            serial: tileSerial,
-          });
-
-          // Registered local GLTF override for operational buildings (construction uses procedural scaffolding)
-          const gltfUrl = LOCAL_ASSET_MANIFEST.buildings[b.type];
-          const isOperational = !b.constructionStage || b.constructionStage === 'operational';
-          if (isOperational && assetManager.hasRegisteredAsset(gltfUrl)) {
-            void assetManager
-              .loadGltf(`bldg_${b.type}`, gltfUrl, { cloneMaterials: true })
-              .then((loaded) => {
-                if (!loaded) return;
-                if (disposed) {
-                  assetManager.releaseInstance(loaded.scene);
-                  return;
-                }
-                const latestEntry = tileVisualCache.get(idx);
-                if (!latestEntry || latestEntry.serial !== tileSerial) {
-                  assetManager.releaseInstance(loaded.scene);
-                  return;
-                }
-                buildingsGroup.remove(latestEntry.group);
-                normalizeLoadedAsset(loaded.scene, {
-                  maxWidth: 1.88,
-                  maxDepth: 1.88,
-                  groundY: 0,
-                });
-                if (b.level > 1) {
-                  loaded.scene.scale.y *= 1 + (b.level - 1) * 0.14;
-                }
-                const vSeed = Math.abs(Math.round(b.variantSeed ?? tile.x * 41 + tile.z * 83));
-                const wallShiftH = ((vSeed % 7) - 3) * 0.018;
-                const wallShiftL = (((vSeed >> 2) % 5) - 2) * 0.025;
-                const roofShiftH = (((vSeed >> 3) % 5) - 2) * 0.015;
-                const degFactor =
-                  b.condition < 15 || b.conservationState === 'abandonado'
-                    ? 0.56
-                    : b.condition < 35 || b.conservationState === 'precario'
-                      ? 0.72
-                      : b.condition < 65 || b.conservationState === 'desgastado'
-                        ? 0.88
-                        : 1;
-                loaded.scene.traverse((child) => {
-                  if ((child as THREE.Mesh).isMesh) {
-                    const m = child as THREE.Mesh;
-                    m.castShadow = profile.shadowsEnabled;
-                    m.receiveShadow = profile.shadowsEnabled;
-                    const matList = Array.isArray(m.material) ? m.material : [m.material];
-                    for (const mat of matList) {
-                      if (!mat || !('color' in mat)) continue;
-                      const std = mat as THREE.MeshStandardMaterial;
-                      if (std.name === 'mat_wall' || std.name === 'mat_tower') {
-                        std.color.offsetHSL(wallShiftH, 0.02, wallShiftL);
-                        if (degFactor < 1) std.color.multiplyScalar(degFactor);
-                      } else if (std.name === 'mat_roof' || std.name === 'mat_awning' || std.name === 'mat_accent') {
-                        std.color.offsetHSL(roofShiftH, 0.03, -wallShiftL * 0.4);
-                        if (degFactor < 0.85) std.color.multiplyScalar(degFactor + 0.08);
-                      }
-                    }
-                  }
-                });
-                if ((b.floodDamage ?? 0)>=100) loaded.scene.scale.y*=0.12;
-                loaded.scene.position.set(wx, padY, wz);
-                loaded.scene.rotation.y = b.rotation * (Math.PI / 2);
-                loaded.scene.userData.isClonedGltf = true;
-                buildingsGroup.add(loaded.scene);
-                latestEntry.group = loaded.scene;
-              });
-          }
+          tileVisualCache.set(idx, { signature: nextSig, group: bGroup, dispose });
         } else if (tile.conflict) {
           const cGroup = buildConflictMarkerMesh(mats);
           cGroup.position.set(wx, padY, wz);
@@ -973,7 +891,6 @@ export const CityViewport: React.FC = () => {
           tileVisualCache.set(idx, {
             signature: nextSig,
             group: cGroup,
-            serial: ++tileSyncCounter,
           });
         }
       }
@@ -1269,13 +1186,14 @@ export const CityViewport: React.FC = () => {
         scene.fog.density = profile.fogDensity * (1 + atmo.nightGlow * 0.25);
       }
 
-      sunLight.intensity = 0.28 + atmo.daylight * 1.75;
+      sunLight.intensity = 0.2 + atmo.daylight * 2.1;
       sunLight.color.copy(atmo.sun);
-      hemiLight.intensity = 0.28 + atmo.daylight * 0.58;
+      hemiLight.intensity = 0.26 + atmo.daylight * 0.66;
       rimLight.intensity = 0.22 + atmo.daylight * 0.25 + atmo.nightGlow * 0.18;
-      scene.environmentIntensity = 0.36 + atmo.daylight * 0.44;
+      scene.environmentIntensity = 0.28 + atmo.daylight * 0.47;
 
       mats.facadeWindowMat.emissiveIntensity = atmo.nightGlow * 1.25;
+      mats.windowPaneMat.emissiveIntensity = atmo.nightGlow * 0.48;
       mats.nightGlowMat.emissiveIntensity = 0.1 + atmo.nightGlow * 1.65;
       mats.coolNightGlowMat.emissiveIntensity = 0.15 + atmo.nightGlow * 1.45;
       if (bloomPass) {
@@ -1821,9 +1739,7 @@ export const CityViewport: React.FC = () => {
       while (roadGroup.children.length > 0) roadGroup.remove(roadGroup.children[0]);
       for (const entry of tileVisualCache.values()) {
         buildingsGroup.remove(entry.group);
-        if (entry.group.userData?.isClonedGltf) {
-          assetManager.releaseInstance(entry.group);
-        }
+        entry.dispose?.();
       }
       tileVisualCache.clear();
       while (buildingsGroup.children.length > 0) buildingsGroup.remove(buildingsGroup.children[0]);

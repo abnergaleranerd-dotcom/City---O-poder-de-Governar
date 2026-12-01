@@ -75,7 +75,7 @@ export function getBuildingThumbnails(): Partial<Record<BuildingTypeId, string>>
     });
     renderer.setSize(96, 96);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMapping = THREE.AgXToneMapping;
     renderer.toneMappingExposure = 1.15;
 
     const scene = new THREE.Scene();

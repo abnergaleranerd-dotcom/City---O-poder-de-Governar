@@ -1,13 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import * as THREE from 'three';
+import { batchBuildingMeshes } from '../src/engine/buildingModels';
 import { getQualityProfile, detectGraphicsCapabilities } from '../src/engine/graphicsConfig';
 import {
+  createRoadTileSurfaces,
   getTilePadElevation,
   groundHeightAt,
   tileToWorld,
   worldToTile,
 } from '../src/engine/terrainAndRoads';
 import { createInitialTiles } from '../src/simulation/cityGenerator';
+import { GRID_SIZE, TILE_WORLD_SIZE } from '../src/types/game';
 import { useGameStore } from '../src/store/useGameStore';
 
 test('Perfis gráficos respeitam limites de hardware e fallback de software WebGL', () => {
@@ -52,6 +56,79 @@ test('Terreno contínuo e conversões de coordenadas mantêm consistência e ali
   const roadTile = tiles.find((t) => t.road !== 'none')!;
   const [rwx, rwz] = tileToWorld(roadTile.x, roadTile.z);
   assert.equal(groundHeightAt(rwx, rwz, tiles), getTilePadElevation(roadTile));
+});
+
+test('Rua e avenida encontram a mesma borda sem fechar a passagem com meio-fio', () => {
+  const tiles = createInitialTiles();
+  const getTile = (x: number, z: number) => tiles[z * GRID_SIZE + x];
+  const street = getTile(3, 3);
+  const avenue = getTile(4, 3);
+  street.road = 'rua';
+  avenue.road = 'avenida';
+  getTile(3, 4).road = 'rua';
+  const left = createRoadTileSurfaces(tiles, street);
+  const right = createRoadTileSurfaces(tiles, avenue);
+  const sharedEdge = tileToWorld(street.x, street.z)[0] + TILE_WORLD_SIZE / 2;
+
+  const seamZ = (geometry: THREE.BufferGeometry) => {
+    const position = geometry.getAttribute('position');
+    const values = new Set<number>();
+    for (let i = 0; i < position.count; i++) {
+      if (Math.abs(position.getX(i) - sharedEdge) < 1e-5) values.add(position.getZ(i));
+    }
+    return [...values].sort((a, b) => a - b);
+  };
+  assert.equal(seamZ(left.pavement).length, 2);
+  assert.deepEqual(seamZ(left.pavement), seamZ(right.pavement));
+  assert.deepEqual(seamZ(left.curb), seamZ(right.curb));
+
+  for (const { pavement, curb } of [left, right]) {
+    const positions = curb.getAttribute('position');
+    const indices = curb.getIndex()!;
+    for (let i = 0; i < indices.count; i += 3) {
+      const edgeVertices = [0, 1, 2].filter((offset) => {
+        return Math.abs(positions.getX(indices.getX(i + offset)) - sharedEdge) < 1e-5;
+      });
+      assert.ok(edgeVertices.length < 3, 'O meio-fio não deve atravessar a junção');
+    }
+    pavement.dispose();
+    curb.dispose();
+  }
+});
+
+test('Agrupar fachadas mantém dimensões e posições e conserva o vidro separado', () => {
+  const group = new THREE.Group();
+  group.position.set(3, 0.05, 4);
+  group.rotation.y = Math.PI / 2;
+  const facade = new THREE.Group();
+  facade.rotation.y = Math.PI / 2;
+  group.add(facade);
+  const material = new THREE.MeshStandardMaterial();
+  const glass = new THREE.MeshStandardMaterial({ transparent: true });
+  const geometry = new THREE.BoxGeometry(0.6, 0.6, 0.6);
+  const wall = new THREE.Mesh(geometry, material);
+  const frame = new THREE.Mesh(geometry, material);
+  frame.position.set(0.2, 0.52, -0.15);
+  facade.add(frame);
+  const pane = new THREE.Mesh(geometry, glass);
+  pane.position.set(0.2, 0.5, 0.7);
+  group.add(wall, pane);
+  const original = new THREE.Box3().setFromObject(group);
+  const dispose = batchBuildingMeshes(group, false);
+  const optimized = new THREE.Box3().setFromObject(group);
+  assert.ok(original.min.distanceTo(optimized.min) < 1e-6);
+  assert.ok(original.max.distanceTo(optimized.max) < 1e-6);
+  const batch = group.children.find((child) => child instanceof THREE.Mesh && child.material === material);
+  assert.ok(batch instanceof THREE.Mesh);
+  assert.equal(batch.geometry.getAttribute('position').count, 72);
+  assert.ok(group.children.includes(pane));
+  let batchDisposed = false;
+  batch.geometry.addEventListener('dispose', () => { batchDisposed = true; });
+  dispose();
+  assert.ok(batchDisposed);
+  geometry.dispose();
+  material.dispose();
+  glass.dispose();
 });
 
 test('Store gerencia modos de câmera, qualidade gráfica e acompanhamento sem afetar snapshot', () => {
