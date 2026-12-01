@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { CivicPanel, CivicLotPanel } from '../src/components/CivicPanel';
+import { LeftDock } from '../src/components/LeftDock';
 import { useGameStore } from '../src/store/useGameStore';
 
 test('Ordem geral aparece no painel e o inspetor encaminha para a Defesa Civil', () => {
@@ -15,4 +16,17 @@ test('Ordem geral aparece no painel e o inspetor encaminha para a Defesa Civil',
   assert.ok(panel.includes('Aguardando autorização'));
   assert.ok(lot.includes('Abrir ordens da Defesa Civil'));
   assert.doesNotMatch(lot, /Construir drenagem|Limpar bueiros|Reparar \/ reconstruir/);
+});
+
+test('Nova cidade e salvamento abrem no Gabinete com a ordem de preparação', () => {
+  useGameStore.getState().startNewCity();
+  const snapshot = useGameStore.getState().exportSnapshot();
+  assert.equal(useGameStore.getState().activeLeftTab, 'cabinet');
+  const cabinet = renderToStaticMarkup(React.createElement(LeftDock));
+  for (const label of ['Gabinete do Prefeito', 'Antes das Chuvas', 'Chuva forte prevista', 'Preparar a cidade para as chuvas', 'Autorizar contratação de drenagem']) {
+    assert.ok(cabinet.includes(label), label);
+  }
+  useGameStore.getState().setActiveLeftTab('planning');
+  assert.equal(useGameStore.getState().importSnapshot(snapshot), true);
+  assert.equal(useGameStore.getState().activeLeftTab, 'cabinet');
 });

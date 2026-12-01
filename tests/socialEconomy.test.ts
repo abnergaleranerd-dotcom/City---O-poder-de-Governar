@@ -267,16 +267,20 @@ test('Cenário C: Zero comércio alimentar vs comércio + escola operacional afe
   assert.ok(supplyWithout.localPriceMultiplier > supplyWith.localPriceMultiplier);
   assert.ok(supplyWithout.foodSupplyRatio < supplyWith.foodSupplyRatio);
 
-  // Compare hunger recovery speed inside stepCitizenNeeds
+  // Hold the available portion constant to isolate the effect of food security on recovery.
   const hungrySafe: CitizenAgent = {
     ...withFoodCity.citizens[0],
     behaviorState: 'Eating',
+    foodProvisionRatio: 1,
+    hasCommunityMealAccess: false,
     foodSecurityScore: 85,
     needs: { ...withFoodCity.citizens[0].needs, hunger: 30 },
   };
   const hungryInsecure: CitizenAgent = {
     ...withFoodCity.citizens[0],
     behaviorState: 'Eating',
+    foodProvisionRatio: 1,
+    hasCommunityMealAccess: false,
     foodSecurityScore: 20,
     needs: { ...withFoodCity.citizens[0].needs, hunger: 30 },
   };

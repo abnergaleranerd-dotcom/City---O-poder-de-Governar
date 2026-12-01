@@ -2,7 +2,8 @@ import { BUILDING_CATALOG, CitizenAgent, CityIndicators, EconomyState, TileData 
 import { districtAt, normalizeOccurrences, normalizePatrol, patrolMonthlyCost, stepSafetyOccurrences, type PatrolPlan, type SafetyOccurrence } from './publicSafety';
 import { stepPavement } from '../urban/roadMaintenance';
 import { getCitizenDistrict, normalizeFoodSupplyPlan, stepFoodSupply, type FoodSupplyPlan } from '../society/foodSupply';
-import { normalizeCivilDefense, runCivilDefense, type CivilDefensePlan } from './civilDefense';
+import { normalizeCivilDefense, normalizeEvacuees, normalizeRainResponse, RAIN_PROGRAM_DAYS, runCivilDefense, SHELTER_CAPACITY, type CivilDefensePlan, type RainResponse } from './civilDefense';
+import { contractCommitment, isContractActive, normalizeDrainageContract, stepDrainageContract, type DrainageContract } from './drainageContract';
 
 export type CivicPolicy = 'collection' | 'shelters' | 'foodAid' | 'audit' | 'prevention';
 export interface CivicState {
@@ -13,6 +14,9 @@ export interface CivicState {
   patrol: PatrolPlan;
   defense: CivilDefensePlan;
   foodSupply: FoodSupplyPlan;
+  rainResponse: RainResponse | null;
+  evacueeIds: string[];
+  drainageContract: DrainageContract | null;
   occurrences: SafetyOccurrence[];
   policies: Record<CivicPolicy, boolean>;
   history: { day: number; flooded: number; displaced: number; food: number; influence: number; cost: number }[];
@@ -41,7 +45,7 @@ export const POLICY_COSTS: Record<CivicPolicy, number> = {
 const clamp = (n: number, max = 100) => Math.max(0, Math.min(max, n));
 export function createCivicState(): CivicState {
   return { seed: 41729, rain: 0, forecast: 0, corruption: 15,
-    defense: normalizeCivilDefense(undefined),
+    defense: normalizeCivilDefense(undefined), rainResponse: null, drainageContract: null, evacueeIds: [],
     foodSupply: normalizeFoodSupplyPlan(undefined),
     patrol: { day: normalizePatrol(undefined), night: normalizePatrol(undefined) }, occurrences: [],
     policies: { collection: false, shelters: false, foodAid: false, audit: false, prevention: false }, history: [] };
@@ -57,6 +61,9 @@ export function normalizeCivic(raw: unknown): CivicState {
   s.occurrences = normalizeOccurrences(r.occurrences);
   s.defense = normalizeCivilDefense(r.defense);
   s.foodSupply = normalizeFoodSupplyPlan(r.foodSupply);
+  s.rainResponse = normalizeRainResponse(r.rainResponse);
+  s.evacueeIds = normalizeEvacuees(r.evacueeIds);
+  s.drainageContract = normalizeDrainageContract(r.drainageContract);
   s.history = Array.isArray(r.history) ? r.history.slice(-90).filter((h: any) => h && ['day','flooded','displaced','food','influence','cost'].every(k => Number.isFinite(h[k]) && h[k] >= 0)).map((h: any) => ({ day:h.day, flooded:h.flooded, displaced:h.displaced, food:h.food, influence:h.influence, cost:h.cost })) : [];
   return s;
 }
@@ -82,7 +89,7 @@ export function damageLabel(tile: TileData): string {
   return d >= 100 ? 'Destruída' : d >= 60 ? 'Interditada' : d > 0 ? 'Danificada' : 'Habitável';
 }
 function elevation(t: TileData) { return t.terrain === 'hill' ? 1.5 : t.terrain === 'waterfront' ? 0 : 0.3; }
-export function civicSummary(tiles: TileData[], indicators: CityIndicators) {
+export function civicSummary(tiles: TileData[], indicators: Pick<CityIndicators, 'population'>) {
   const homes = tiles.filter(t => t.building && BUILDING_CATALOG[t.building.type].housingCapacity > 0);
   const capacity = homes.reduce((sum, t) => sum + BUILDING_CATALOG[t.building!.type].housingCapacity, 0);
   const lost = homes.filter(t => !isBuildingUsable(t) && ((t.building?.floodDamage ?? 0) >= 60 || (t.civic?.depth ?? 0) >= 0.45)).reduce((sum,t) => sum + BUILDING_CATALOG[t.building!.type].housingCapacity,0);
@@ -94,15 +101,36 @@ export function civicSummary(tiles: TileData[], indicators: CityIndicators) {
     influence: Math.round(urban.reduce((a,t) => a + (t.civic?.influence ?? 5),0) / Math.max(1,urban.length)) };
 }
 
+function nextRainForecast(seed: number, day: number) {
+  const random = () => {
+    seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  const month = Math.floor(((day - 1) % 360) / 30);
+  const wetSeason = month < 3 || month > 9;
+  const roll = random();
+  const forecast = Math.round(roll > (wetSeason ? 0.65 : 0.9) ? 45 + random() * 65 : roll > 0.4 ? random() * 18 : 0);
+  return { seed, forecast };
+}
+
+export function findHeavyRain(civic: Pick<CivicState, 'seed' | 'forecast'>, day: number) {
+  let weather = civic;
+  for (let offset = 0; offset <= 7; offset++) {
+    if (weather.forecast >= 60) return { day: day + offset, millimeters: weather.forecast };
+    weather = nextRainForecast(weather.seed, day + offset);
+  }
+  return null;
+}
+
 /** One deterministic calendar day; runoff is transferred from a previous snapshot (order independent).
  * Depths are an abstract urban flood model, not an engineering hydrology prediction. */
 export function stepCivicDay(tiles: TileData[], citizens: CitizenAgent[], economy: EconomyState, indicators: CityIndicators, previous: CivicState, absoluteDay: number, rainOverride?: number): { civic: CivicState; alerts: string[] } {
   const civic = normalizeCivic(previous);
-  const random = () => { civic.seed = (Math.imul(1664525,civic.seed) + 1013904223) >>> 0; return civic.seed / 4294967296; };
   civic.rain = rainOverride === undefined ? civic.forecast : clamp(rainOverride,150);
-  const wetSeason = Math.floor(((absoluteDay - 1) % 360) / 30) < 3 || Math.floor(((absoluteDay - 1) % 360) / 30) > 9;
-  const roll = random();
-  civic.forecast = Math.round(roll > (wetSeason ? 0.65 : 0.9) ? 45 + random()*65 : roll > 0.4 ? random()*18 : 0);
+  Object.assign(civic, nextRainForecast(civic.seed, absoluteDay));
+  const response = civic.rainResponse;
+  const reporting = response && absoluteDay > response.lastDay && absoluteDay < response.startedDay + RAIN_PROGRAM_DAYS;
+  const preparing = Boolean(reporting && civic.defense.active);
   const alerts: string[] = [];
   if (civic.forecast >= 60 && previous.forecast < 60) alerts.push('Defesa Civil prevê chuva forte amanhã. Acompanhe as áreas de risco e as ordens de recuperação.');
   civic.corruption = clamp(civic.corruption + (civic.policies.audit ? -0.6 : 0.08));
@@ -119,14 +147,22 @@ export function stepCivicDay(tiles: TileData[], citizens: CitizenAgent[], econom
     c.litter = clamp(c.litter + (civic.policies.collection ? -4 : 0.6));
     c.upkeep = clamp(c.upkeep - (civic.policies.collection ? 0.05 : 0.7));
     const permeable = !t.building && t.road === 'none' || t.building?.type === 'parque' || t.building?.type === 'praca';
-    const drainage = c.drainage / 100 * c.upkeep/100 * (1-c.litter/125) * (1-civic.corruption/200);
-    c.depth = clamp(c.depth + civic.rain/150 * (permeable ? 0.25 : 0.85) - 0.13 - drainage*0.65,3);
+    const drainage = c.drainage / 100 * c.upkeep/100 * (1-c.litter/125);
+    const intenseRunoff = Math.max(0, civic.rain - 80) * 0.014;
+    const inflow = civic.rain / 150 * (permeable ? 0.25 : 0.85) + (permeable ? intenseRunoff * 0.2 : intenseRunoff);
+    const naturalOutflow = t.terrain === 'hill' ? 0.41 : t.terrain === 'waterfront' ? 0.16 : 0.32;
+    c.depth = clamp(c.depth + inflow - naturalOutflow - drainage * 0.72, 3);
     return c;
   });
   const indices = new Map(tiles.map((t,i) => [`${t.x},${t.z}`,i]));
   const transfers = new Array(tiles.length).fill(0);
   tiles.forEach((t,i) => {
-    const candidates = [[1,0],[-1,0],[0,1],[0,-1]].map(([x,z]) => indices.get(`${t.x+x},${t.z+z}`)).filter((j): j is number => j !== undefined && elevation(tiles[j]) < elevation(t));
+    const candidates = [[1,0],[-1,0],[0,1],[0,-1]].map(([x,z]) => indices.get(`${t.x+x},${t.z+z}`))
+      .filter((j): j is number => j !== undefined && (
+        elevation(tiles[j]) < elevation(t) ||
+        (elevation(tiles[j]) === elevation(t) && (t.building || t.road !== 'none') &&
+          !tiles[j].building && tiles[j].road === 'none' && working[j].depth < working[i].depth)
+      ));
     if (!candidates.length) return;
     const flow = working[i].depth*0.2;
     transfers[i] -= flow;
@@ -139,6 +175,7 @@ export function stepCivicDay(tiles: TileData[], citizens: CitizenAgent[], econom
     if (accessibleDistricts.has(team.district)) patrolCoverage[team.district] += team.foot * 1.2 + team.cars * 2;
   }
   let newlyEvacuated = 0;
+  let destroyedHomes = 0;
   tiles.forEach((t,i) => {
     const c = working[i]; c.depth = clamp(c.depth+transfers[i],3);
     c.floodDays = c.depth >= 0.15 ? c.floodDays+1 : 0;
@@ -155,6 +192,7 @@ export function stepCivicDay(tiles: TileData[], citizens: CitizenAgent[], econom
       b.floodDamage = clamp(oldDamage + Math.max(0,c.depth-0.25)*(4 + Math.min(5,c.floodDays))/resistance);
       b.condition = Math.min(b.condition,100-b.floodDamage);
       if (oldDamage < 60 && b.floodDamage >= 60) newlyEvacuated++;
+      if (oldDamage < 100 && b.floodDamage >= 100 && BUILDING_CATALOG[b.type].housingCapacity > 0) destroyedHomes++;
     }
     t.civic = c;
     stepPavement(t, civic.rain, economy.budgetTransit);
@@ -175,10 +213,28 @@ export function stepCivicDay(tiles: TileData[], citizens: CitizenAgent[], econom
   }
   const byKey = new Map(tiles.map(t => [`${t.x},${t.z}`,t]));
   const summary = civicSummary(tiles,indicators);
-  const sheltered = civic.policies.shelters ? Math.min(summary.displaced,80) : 0;
+  const previousEvacuees = new Set(civic.evacueeIds);
+  const evacueeIds = new Set(citizens.filter(c => previousEvacuees.has(c.id) && !c.homeTileKey).map(c => c.id));
+  const displacedIds = new Set([...(response?.displacedIds ?? []), ...evacueeIds]);
+  const needsEmergencyShelter = preparing && (summary.flooded > 0 || civic.rain >= 60 ||
+    findHeavyRain(civic, absoluteDay + 1)?.day === absoluteDay + 1 ||
+    evacueeIds.size > 0);
+  const shelterDayCost = POLICY_COSTS.shelters / 30;
+  const temporaryShelter = Boolean(needsEmergencyShelter && !civic.policies.shelters && economy.treasury >= shelterDayCost);
+  if (temporaryShelter) {
+    economy.treasury -= shelterDayCost;
+    economy.civicCostsThisMonth += shelterDayCost;
+  }
+  const shelterOpen = civic.policies.shelters || temporaryShelter;
+  let sheltered = 0;
+  let unhoused = 0;
   for (const citizen of citizens) {
     const home = citizen.homeTileKey ? byKey.get(citizen.homeTileKey) : undefined;
     if (home && !isBuildingUsable(home)) {
+      if ((home.civic?.depth ?? 0) >= 0.45 || (home.building?.floodDamage ?? 0) >= 60) {
+        evacueeIds.add(citizen.id);
+        displacedIds.add(citizen.id);
+      }
       citizen.homeTileKey = null; citizen.residenceBuildingId = null; citizen.insideBuildingId = null;
       citizen.path = []; citizen.targetBuildingId = null; citizen.behaviorState = 'SeekingHome';
       citizen.needs.housing = 10; citizen.thought = 'Minha casa foi atingida. Preciso de abrigo e de uma moradia segura.';
@@ -188,23 +244,53 @@ export function stepCivicDay(tiles: TileData[], citizens: CitizenAgent[], econom
     if (receivesRelief || (civic.policies.foodAid && (!citizen.employedAtId || (home?.civic?.food ?? 0) > 20))) {
       citizen.needs.hunger = clamp((citizen.needs.hunger ?? 50) + 15);
     }
-    if (!citizen.homeTileKey && civic.policies.shelters) citizen.needs.housing = Math.max(citizen.needs.housing,35);
+    const hasSpace = !citizen.homeTileKey && shelterOpen && sheltered < SHELTER_CAPACITY &&
+      (civic.policies.shelters || evacueeIds.has(citizen.id));
+    if (hasSpace) {
+      citizen.needs.housing = Math.max(citizen.needs.housing, 35);
+      sheltered++;
+    } else if (!citizen.homeTileKey && displacedIds.has(citizen.id)) {
+      unhoused++;
+    }
     if (home) {
       citizen.happiness = clamp(citizen.happiness - (home.civic?.depth ?? 0)*2,100);
-      citizen.health = clamp(citizen.health - Math.max(0,(home.civic?.depth ?? 0)-0.3) * (1 - 0.7*sheltered/Math.max(1,summary.displaced)),100);
+      citizen.health = clamp(citizen.health - Math.max(0,(home.civic?.depth ?? 0)-0.3) * (hasSpace ? 0.3 : 1),100);
     }
   }
+  civic.evacueeIds = [...evacueeIds];
   if (newlyEvacuated) alerts.push(`${newlyEvacuated} construção(ões) interditada(s) pela inundação. A Defesa Civil pode iniciar a recuperação quando a água baixar.`);
   const priorFloods = previous.history.at(-1)?.flooded ?? 0;
   if (summary.flooded && !priorFloods) alerts.push(`Alagamento em ${summary.flooded} lotes. Consulte a camada de inundação e prepare assistência.`);
   indicators.popularity = clamp(indicators.popularity + (summary.displaced > sheltered ? -0.15 : 0) - summary.food/1000);
   indicators.health = clamp(indicators.health - summary.flooded/Math.max(1,tiles.length)*0.5);
+  const pendingContract = civic.drainageContract;
+  let contractCost = 0;
+  if (pendingContract) {
+    const result = stepDrainageContract(pendingContract, tiles, economy, absoluteDay);
+    civic.drainageContract = result.contract;
+    contractCost = result.paid;
+    if (result.notice) alerts.push(result.notice);
+  }
+  const contract = civic.drainageContract;
   const priorRecoverySpending = civic.defense.expenditure;
-  civic.defense = runCivilDefense(tiles, economy, civic.defense, absoluteDay);
+  civic.defense = runCivilDefense(tiles, economy, civic.defense, absoluteDay, preparing,
+    isContractActive(contract) ? contract.sites : [], contractCommitment(contract));
   const recoveryCost = civic.defense.expenditure - priorRecoverySpending;
+  if (reporting && response) {
+    civic.rainResponse = {
+      ...response, lastDay: absoluteDay, displacedIds: [...displacedIds],
+      worksStarted: response.worksStarted + (civic.defense.lastDay === absoluteDay && previous.defense.lastDay < absoluteDay ? civic.defense.orders.length : 0),
+      spent: response.spent + recoveryCost + contractCost + (temporaryShelter || civic.policies.shelters ? shelterDayCost : 0),
+      peakFlooded: Math.max(response.peakFlooded, summary.flooded),
+      destroyedHomes: response.destroyedHomes + destroyedHomes,
+      sheltered, unhoused, shelterOpen,
+      shelterBlocked: Boolean(needsEmergencyShelter && !shelterOpen),
+    };
+  }
   civic.history.push({
     day: absoluteDay, flooded: summary.flooded, displaced: summary.displaced,
-    food: summary.food, influence: summary.influence, cost: cost + recoveryCost + (priorSupplyDay < absoluteDay ? civic.foodSupply.spent : 0),
+    food: summary.food, influence: summary.influence, cost: cost + recoveryCost + contractCost + (temporaryShelter ? shelterDayCost : 0)
+      + (priorSupplyDay < absoluteDay ? civic.foodSupply.spent : 0),
   });
   civic.history = civic.history.slice(-90);
   return { civic, alerts };

@@ -851,10 +851,12 @@ test('15. Build UX: evaluateBuildPlacement, Undo anti-exploit e confirmação de
   assert.equal(getTile(useGameStore.getState().tiles, emptyLot.x, emptyLot.z)!.building, null);
 });
 
-test('16. Escala métrica e estado inicial humanizado mantêm viewport aberto (>= 80%) e proporções reais', () => {
+test('16. Gabinete abre na partida e pode ser fechado para liberar a visão da cidade', () => {
   resetStore();
   const s = useGameStore.getState();
-  assert.equal(s.activeLeftTab, null, 'Dock esquerdo inicia fechado para viewport >= 80% livre');
+  assert.equal(s.activeLeftTab, 'cabinet');
+  s.setActiveLeftTab(null);
+  assert.equal(useGameStore.getState().activeLeftTab, null);
   const adultH = getCitizenHeightWorld(30, 17);
   const childH = getCitizenHeightWorld(10, 17);
   assert.ok(adultH > childH, 'Adulto deve ser mais alto que criança em metros');
@@ -1507,7 +1509,6 @@ test('30. Eventos de vida emergentes (CitizenLifeEvent) sincronizam lifeEvents e
 test('31. MayorObjectives exigem construção operacional, energia, água, via e acesso real; recompensam uma única vez e preservam saves legados', () => {
   resetStore();
   const s0 = useGameStore.getState();
-  assert.equal(s0.activeLeftTab, null, 'Painel esquerdo deve permanecer recolhido por padrão');
   const ubsObj = s0.mayorObjectives.find((o) => o.id === 'obj_health_ubs');
   assert.ok(ubsObj, 'Meta inicial de saúde (UBS) deve existir no Bairro Piloto');
   assert.equal(ubsObj!.completed, false);
@@ -2090,6 +2091,7 @@ test('38. Pontos de aproximação (bancos/paradas) e corredores frontais de port
 
 test('39. Integração contínua (120 frames): cidade viva mantém zero sobreposições físicas e HUD limpo', () => {
   resetStore();
+  useGameStore.getState().setActiveLeftTab(null);
   const s0 = useGameStore.getState();
   assert.equal(s0.activeLeftTab, null);
   if (s0.speed === 0) s0.setSpeed(1);

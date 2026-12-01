@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { CIVIL_DEFENSE_DAILY_LIMIT, getCivilDefenseQueue, normalizeCivilDefense, recoveryWorkCost, runCivilDefense } from '../src/simulation/civic/civilDefense';
-import { normalizeCivicTile } from '../src/simulation/civic/civicEngine';
+import { findHeavyRain, normalizeCivicTile, stepCivicDay } from '../src/simulation/civic/civicEngine';
 import { useGameStore } from '../src/store/useGameStore';
 import type { TileData } from '../src/types/game';
 
@@ -87,4 +87,55 @@ test('Com pouco caixa a equipe executa os serviços viáveis e deixa os demais n
   assert.equal(economy.treasury, 200);
   assert.equal(economy.debt, initial.economy.debt);
   assert.equal(getCivilDefenseQueue(tiles).jobs[0]?.kind, 'rehabilitate');
+});
+
+test('A ordem emitida antes da chuva reduz o pico de alagamentos e preserva moradias', () => {
+  function simulate(orderDay: number) {
+    const initial = fresh();
+    const forecast = findHeavyRain(initial.civic, 1);
+    assert.ok(forecast && forecast.day > 3);
+    const tiles = initial.tiles.map(tile => ({
+      ...tile, building: tile.building ? { ...tile.building } : null, civic: normalizeCivicTile(tile.civic),
+    }));
+    const economy = { ...initial.economy };
+    const indicators = { ...initial.indicators };
+    const citizens = initial.citizens.map(c => ({ ...c, needs: { ...c.needs } }));
+    let civic = initial.civic;
+    let peak = 0;
+    for (let day = 1; day <= 15; day++) {
+      if (day === orderDay) {
+        useGameStore.setState({ civic, day });
+        state().authorizeRainResponse();
+        civic = state().civic;
+      }
+      const rain = day >= forecast.day && day < forecast.day + 8 ? 100 : 0;
+      civic = stepCivicDay(tiles, citizens, economy, indicators, civic, day, rain).civic;
+      peak = Math.max(peak, civic.history.at(-1)!.displaced);
+    }
+    return { peak, civic, damage: tiles.reduce((sum, t) => sum + (t.building?.floodDamage ?? 0), 0) };
+  }
+  const early = simulate(1);
+  const late = simulate(11);
+  const inactive = simulate(Infinity);
+  assert.ok(early.peak < late.peak && early.damage < inactive.damage);
+  assert.ok(late.civic.rainResponse!.shelterOpen && late.civic.rainResponse!.sheltered > 0);
+  assert.ok(late.civic.rainResponse!.sheltered <= 80);
+});
+
+test('Balanço da ordem fecha em 90 dias e permanece no salvamento', () => {
+  fresh();
+  state().authorizeRainResponse();
+  state().authorizeRainResponse();
+  assert.equal(state().decisionLogs.filter(log => log.text.includes('Preparação para as chuvas autorizada')).length, 1);
+  for (let i = 0; i < 3; i++) {
+    state().advanceMonths(1);
+    if (state().activeEvent) state().resolveEventChoice(state().activeEvent!.choices[0].id);
+  }
+  const report = state().civic.rainResponse;
+  assert.equal(report?.lastDay, 90);
+  assert.ok((report?.worksStarted ?? 0) > 0);
+  const save = JSON.parse(JSON.stringify(state().exportSnapshot()));
+  assert.equal(state().importSnapshot(save), true);
+  state().advanceToNextDay();
+  assert.deepEqual(state().civic.rainResponse, report);
 });

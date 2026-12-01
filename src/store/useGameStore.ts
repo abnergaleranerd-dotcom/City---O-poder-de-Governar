@@ -1,7 +1,8 @@
 import { adjacentRoads, stepOccupations, stepPrivateDevelopment } from '../simulation/urban/livingCity';
 import { pavementLevel, type RoadRepair } from '../simulation/urban/roadMaintenance';
-import { normalizePatrol, patrolAtHour, type PatrolAssignment, type PatrolShift } from '../simulation/civic/publicSafety';
-import { recoveryWorkCost, startRecoveryWork } from '../simulation/civic/civilDefense';
+import { DISTRICT_NAMES, normalizePatrol, patrolAtHour, type District, type PatrolAssignment, type PatrolShift } from '../simulation/civic/publicSafety';
+import { normalizeRainResponse, recoveryWorkCost, startRecoveryWork } from '../simulation/civic/civilDefense';
+import { createDrainageContract, drainContractCovers, isContractActive } from '../simulation/civic/drainageContract';
 import { CivicState, CivicPolicy, createCivicState, normalizeCivic, normalizeCivicTile, stepCivicDay } from '../simulation/civic/civicEngine';
 import { create } from 'zustand';
 import {
@@ -163,6 +164,7 @@ export function getTrafficRuntimeState(): TrafficSystemState {
 }
 
 export type LeftTabId =
+  | 'cabinet'
   | 'admin'
   | 'economy'
   | 'politics'
@@ -252,9 +254,12 @@ export interface GameState {
   maintainRoad: (x: number, z: number, repair: RoadRepair) => void;
   setCivilDefenseActive: (active: boolean) => void;
   setEmergencyFoodSupply: (active: boolean) => void;
+  authorizeRainResponse: () => void;
+  authorizeDrainageContract: (district: District) => void;
   requestOccupationClearance: (x: number, z: number) => void;
   dispatchOccupationClearance: (x: number, z: number) => void;
   respondToOccurrence: (id: string) => void;
+  referSafetyOccurrence: (id: string, service: 'stateSupport' | 'victimSupport') => void;
   runCivicDays: (days: number, firstDayConstructionHours?: number) => void;
   toggleCivicPolicy: (policy: CivicPolicy) => void;
   civicAction: (x: number, z: number, action: 'drainage' | 'clean' | 'repair') => void;
@@ -1857,7 +1862,7 @@ export const useGameStore = create<GameState>((set, get) => ({
   followedCitizenId: null,
   showCitizenRoute: true,
   thematicMode: 'normal',
-  activeLeftTab: null,
+  activeLeftTab: 'cabinet',
   zenMode: false,
   showNewspaperModal: false,
   showCloudModal: false,
@@ -2208,6 +2213,40 @@ export const useGameStore = create<GameState>((set, get) => ({
     });
   },
 
+  authorizeRainResponse: () => {
+    const state = get();
+    if (state.endGameReport || (state.civic.rainResponse && state.civic.defense.active)) return;
+    const startedDay = (state.year - 1) * 360 + (state.month - 1) * 30 + state.day;
+    set({
+      civic: {
+        ...state.civic,
+        rainResponse: state.civic.rainResponse ?? normalizeRainResponse({ startedDay }),
+        defense: { ...state.civic.defense, active: true },
+      },
+      decisionLogs: [...state.decisionLogs, {
+        day: state.day, year: state.year, text: 'Preparação para as chuvas autorizada. Defesa Civil, Obras e Assistência Social mobilizadas.',
+      }],
+    });
+  },
+
+  authorizeDrainageContract: (district) => {
+    const state = get();
+    if (state.endGameReport || ![0, 1, 2].includes(district) || isContractActive(state.civic.drainageContract)) return;
+    const day = (state.year - 1) * 360 + (state.month - 1) * 30 + state.day;
+    const contract = createDrainageContract(state.tiles, district, day);
+    if (!contract) return;
+    if (contract.authorized > state.economy.treasury) {
+      state.showToast('Caixa insuficiente para autorizar a verba da obra de drenagem.', 'warning');
+      return;
+    }
+    set({
+      civic: { ...state.civic, drainageContract: contract },
+      decisionLogs: [...state.decisionLogs, {
+        day: state.day, year: state.year, text: `Contratação de drenagem autorizada no bairro ${DISTRICT_NAMES[district]}.`,
+      }],
+    });
+  },
+
   maintainRoad: (x, z, repair) => {
     const state = get();
     const tile = getTile(state.tiles, x, z);
@@ -2274,6 +2313,17 @@ export const useGameStore = create<GameState>((set, get) => ({
     state.showToast('Pedido de apoio registrado na central de segurança.', 'success');
   },
 
+  referSafetyOccurrence: (id, service) => {
+    const state = get();
+    if (state.endGameReport || (service !== 'stateSupport' && service !== 'victimSupport')) return;
+    const report = state.civic.occurrences.find(occurrence => occurrence.id === id);
+    if (!report || report[service] || report.kind === 'furto') return;
+    const day = (state.year - 1) * 360 + (state.month - 1) * 30 + state.day;
+    const dueDay = day + (service === 'stateSupport' ? 3 : 1);
+    set({ civic: { ...state.civic, occurrences: state.civic.occurrences.map(occurrence => occurrence.id === id
+      ? { ...occurrence, [service]: { dueDay, received: false } } : occurrence) } });
+  },
+
   runCivicDays: (days, firstDayConstructionHours) => {
     const state = get();
     if (!Number.isFinite(days) || days <= 0) return;
@@ -2295,7 +2345,7 @@ export const useGameStore = create<GameState>((set, get) => ({
       const absoluteDay = (state.year-1)*360 + (state.month-1)*30 + state.day + i;
       const result = stepCivicDay(tiles, citizens, economy, indicators, civic, absoluteDay);
       civic = result.civic;
-      for (const headline of result.alerts) news.unshift({ id: `civic_${absoluteDay}_${news.length}`, day: state.day+i, month: state.month, year: state.year, category: 'Cidade', headline, summary: 'Acompanhe a resposta pelo painel da Defesa Civil.' });
+      for (const headline of result.alerts) news.unshift({ id: `civic_${absoluteDay}_${news.length}`, day: state.day+i, month: state.month, year: state.year, category: 'Cidade', headline, summary: 'Acompanhe a resposta da Defesa Civil no Gabinete do Prefeito.' });
       const grid = recomputeCityGridMetrics(tiles, economy, state.politics);
       indicators.housingCapacity = grid.housingCapacity;
       indicators.housingDeficit = Math.max(0, indicators.population - grid.housingCapacity);
@@ -2338,6 +2388,10 @@ export const useGameStore = create<GameState>((set, get) => ({
     const state = get();
     const tile = getTile(state.tiles,x,z);
     if (!tile || state.endGameReport || !['drainage','clean','repair'].includes(action)) return;
+    if (action === 'drainage' && drainContractCovers(state.civic.drainageContract, x, z)) {
+      state.showToast('Este trecho já faz parte de uma contratação de drenagem.', 'warning');
+      return;
+    }
     const cost = recoveryWorkCost(tile, action);
     if (cost === null) {
       state.showToast(
@@ -4317,6 +4371,7 @@ export const useGameStore = create<GameState>((set, get) => ({
     const fresh = buildFreshCityState(cityName, mayorName);
     set((s) => ({
       ...fresh,
+      activeLeftTab: 'cabinet',
       selectedTileCoords: null,
       hoveredTileCoords: null,
       pendingDemolition: null,
@@ -4374,6 +4429,7 @@ export const useGameStore = create<GameState>((set, get) => ({
     rejectedPlacementsCounter = 0;
     set((s) => ({
       ...hydrated,
+      activeLeftTab: 'cabinet',
       selectedTileCoords: null,
       hoveredTileCoords: null,
       pendingDemolition: null,

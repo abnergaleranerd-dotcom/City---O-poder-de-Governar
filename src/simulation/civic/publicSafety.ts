@@ -23,11 +23,18 @@ export interface SafetyOccurrence {
   armed: boolean;
   citizenId?: string;
   response: 'aguardando' | 'encaminhada' | 'atendida';
+  stateSupport?: { dueDay: number; received: boolean };
+  victimSupport?: { dueDay: number; received: boolean };
 }
 
 export const OCCURRENCE_LABELS: Record<OccurrenceKind, string> = {
   furto: 'Furto', violencia: 'Violência', mercado_ilicito: 'Comércio ilícito de drogas',
 };
+
+function normalizeReferral(raw: SafetyOccurrence['stateSupport']) {
+  return raw && Number.isSafeInteger(raw.dueDay) && raw.dueDay > 0
+    ? { dueDay: raw.dueDay, received: raw.received === true } : undefined;
+}
 
 export function districtAt(x: number): District {
   return Math.min(2, Math.max(0, Math.floor(x * 3 / GRID_SIZE))) as District;
@@ -60,6 +67,8 @@ export function normalizeOccurrences(raw: unknown): SafetyOccurrence[] {
       id: r.id.slice(0, 80), x: r.x, z: r.z, day: r.day, kind: r.kind,
       armed: r.armed === true, citizenId: typeof r.citizenId === 'string' ? r.citizenId.slice(0, 100) : undefined,
       response: r.response === 'atendida' || r.response === 'encaminhada' ? r.response : 'aguardando',
+      ...(r.stateSupport && { stateSupport: normalizeReferral(r.stateSupport) }),
+      ...(r.victimSupport && { victimSupport: normalizeReferral(r.victimSupport) }),
     }));
 }
 
@@ -67,7 +76,17 @@ export function stepSafetyOccurrences(
   tiles: TileData[], citizens: CitizenAgent[], day: number, plan: PatrolPlan,
   previous: SafetyOccurrence[], random: () => number,
 ): SafetyOccurrence[] {
-  const recent = previous.filter(event => day - event.day < 7);
+  const recent = previous
+    .filter(event => day - event.day < (event.stateSupport || event.victimSupport ? 14 : 7))
+    .map(event => {
+      const stateSupport = event.stateSupport;
+      const victimSupport = event.victimSupport;
+      return {
+        ...event,
+        ...(stateSupport && { stateSupport: { ...stateSupport, received: stateSupport.received || day >= stateSupport.dueDay } }),
+        ...(victimSupport && { victimSupport: { ...victimSupport, received: victimSupport.received || day >= victimSupport.dueDay } }),
+      };
+    });
   const kinds: OccurrenceKind[] = ['furto', 'violencia', 'mercado_ilicito'];
   for (let district = 0; district < 3; district++) {
     const local = tiles.filter(t => districtAt(t.x) === district && (t.road !== 'none' || t.building));
@@ -87,5 +106,8 @@ export function stepSafetyOccurrences(
     const citizenId = actors[Math.floor(random() * actors.length)]?.id;
     recent.unshift({ id: `occ_${district}_${day}`, x: tile.x, z: tile.z, day, kind, armed, citizenId, response: 'aguardando' });
   }
-  return recent.slice(0, 16);
+  return recent.sort((a, b) =>
+    Number(Boolean(b.stateSupport && !b.stateSupport.received || b.victimSupport && !b.victimSupport.received)) -
+    Number(Boolean(a.stateSupport && !a.stateSupport.received || a.victimSupport && !a.victimSupport.received))
+  ).slice(0, 16);
 }

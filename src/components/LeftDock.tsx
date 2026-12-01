@@ -1,9 +1,11 @@
 import { CivicPanel } from './CivicPanel';
+import { MayorCabinet } from './MayorCabinet';
 import React from 'react';
 import {
   Activity,
   Award,
   HeartHandshake,
+  ClipboardList,
   Landmark,
   Layers,
   MapPin,
@@ -59,6 +61,7 @@ export const LeftDock: React.FC = () => {
   if (zenMode) return null;
 
   const navTabs: { id: LeftTabId; label: string; icon: React.ReactNode }[] = [
+    { id: 'cabinet', label: 'Gabinete', icon: <ClipboardList className="w-4 h-4" /> },
     { id: 'defense', label: 'Defesa Civil', icon: <Shield className="w-4 h-4" /> },
     { id: 'admin', label: 'Admin', icon: <Landmark className="w-4 h-4" /> },
     { id: 'economy', label: 'Economia', icon: <TrendingUp className="w-4 h-4" /> },
@@ -75,7 +78,7 @@ export const LeftDock: React.FC = () => {
   const unlockedCount = achievements.filter((a) => a.unlocked).length;
 
   return (
-    <aside className="fixed top-12 left-3 bottom-12 z-20 flex items-start gap-2 pointer-events-none">
+    <aside className="fixed top-12 left-2 bottom-12 z-20 flex items-start gap-2 pointer-events-none sm:left-3">
       {/* Compact Vertical Governance Rail */}
       <nav aria-label="Gestão da cidade" className="pointer-events-auto flex max-h-full shrink-0 flex-col gap-1 overflow-y-auto bg-[#F2F0E8] border border-[#CBC5B5] rounded-lg p-1.5 shadow-lg hud-scroll">
         <button
@@ -113,12 +116,13 @@ export const LeftDock: React.FC = () => {
         ))}
       </nav>
 
-      {/* Expandable Context Drawer (Default collapsed so >= 80% 3D viewport stays open) */}
       {activeLeftTab && (
-        <div className="pointer-events-auto w-80 max-w-[calc(100vw-6rem)] max-h-full bg-[#F2F0E8] border border-[#CBC5B5] rounded-lg shadow-xl flex flex-col overflow-hidden text-[#283B49]">
+        <div className="pointer-events-auto w-[min(22rem,calc(100vw-6rem))] max-h-full bg-[#F2F0E8] border border-[#CBC5B5] rounded-lg shadow-xl flex flex-col overflow-hidden text-[#283B49]">
           <div className="px-3.5 py-2.5 bg-[#283B49] text-[#F2F0E8] flex items-center justify-between">
             <h2 className="font-display text-sm font-semibold">
-              {activeLeftTab === 'admin'
+              {activeLeftTab === 'cabinet'
+                ? 'Gabinete do Prefeito'
+                : activeLeftTab === 'admin'
                 ? 'Administração & Patrimônio'
                 : activeLeftTab === 'economy'
                 ? 'Economia & Orçamento'
@@ -143,6 +147,7 @@ export const LeftDock: React.FC = () => {
           </div>
 
           <div className="p-3 overflow-y-auto hud-scroll space-y-3 text-xs">
+            {activeLeftTab === 'cabinet' && <MayorCabinet />}
             {/* 1. ADMINISTRAÇÃO & PATRIMÔNIO */}
             {activeLeftTab === 'admin' && (
               <>

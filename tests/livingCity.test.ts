@@ -114,3 +114,25 @@ test('Ocorrências são influenciadas pela escala local e não dependem da renda
   const withPatrol = stepSafetyOccurrences(tiles, [], 2, plan, [], () => 0.12);
   assert.ok(noPatrol.length > withPatrol.length);
 });
+
+test('Apoio estadual e acolhimento avançam em prazos diferentes e sobrevivem ao save', () => {
+  fresh();
+  useGameStore.setState(s => ({ civic: { ...s.civic, occurrences: [
+    { id: 'reported', x: 10, z: 11, day: 1, kind: 'violencia', armed: false, response: 'aguardando' },
+  ] } }));
+  state().referSafetyOccurrence('reported', 'stateSupport');
+  state().referSafetyOccurrence('reported', 'victimSupport');
+  const snapshot = JSON.parse(JSON.stringify(state().exportSnapshot()));
+  assert.equal(state().importSnapshot(snapshot), true);
+  const reported = () => state().civic.occurrences.find(event => event.id === 'reported')!;
+  assert.equal(reported().stateSupport?.dueDay, 4);
+  assert.equal(reported().victimSupport?.dueDay, 2);
+  state().advanceToNextDay();
+  state().advanceToNextDay();
+  assert.equal(reported().victimSupport?.received, true);
+  assert.equal(reported().stateSupport?.received, false);
+  state().advanceToNextDay();
+  state().advanceToNextDay();
+  assert.equal(reported().stateSupport?.received, true);
+  assert.equal(reported().response, 'aguardando');
+});
