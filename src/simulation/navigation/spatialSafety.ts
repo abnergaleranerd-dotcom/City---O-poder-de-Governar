@@ -375,6 +375,13 @@ export function getVehicleObb(v: RoadVehicleSim, padWidth = 0, padLength = 0): O
   };
 }
 
+export function vehicleTouchesSolid(obb: Obb2D, registry: UrbanWorldRegistry): boolean {
+  const bucket = registry.spatialBuckets.get(tileKey(Math.round(obb.x), Math.round(obb.z)));
+  if (!bucket) return false;
+  return bucket.some(object => !object.walkable && object.kind !== 'vehicle' &&
+    testObbVsWorldObject(obb, object));
+}
+
 export function getVehiclePedestrianProbe(vehicle: RoadVehicleSim): Obb2D {
   const body = getVehicleObb(vehicle);
   const lookAhead = 0.22 + vehicle.speed * 0.3;

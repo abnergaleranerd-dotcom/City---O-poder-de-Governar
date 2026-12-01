@@ -413,7 +413,7 @@ export function buildUrbanWorldRegistry(tiles: TileData[]): UrbanWorldRegistry {
       const isAve = tile.road === 'avenida';
       const roadW = isAve ? WORLD_SCALE.avenueAsphaltWidthU : WORLD_SCALE.streetAsphaltWidthU;
       const lampDistTile = worldToTileOffset(roadW / 2 + WORLD_SCALE.lampCurbGapU);
-      const sigDistTile = worldToTileOffset(roadW / 2 + WORLD_SCALE.signalCurbGapU);
+      const sigDistTile = worldToTileOffset(WORLD_SCALE.signalCornerOffsetU);
       const busDistTile = worldToTileOffset(roadW / 2 + WORLD_SCALE.busStopCurbGapU);
 
       const n = hasRoad(tile.x, tile.z - 1);
@@ -535,22 +535,24 @@ export function buildUrbanWorldRegistry(tiles: TileData[]): UrbanWorldRegistry {
           }
         }
       } else if (degree >= 3) {
-        addObjectToBuckets(registry, {
-          id: `signal_${tile.x}_${tile.z}`,
-          kind: 'traffic_signal',
-          category: 'infrastructure',
-          tileX: tile.x,
-          tileZ: tile.z,
-          x: tile.x + sigDistTile,
-          z: tile.z + sigDistTile,
-          rotationRad: 0,
-          shape: 'circle',
-          halfW: 0.025,
-          halfD: 0.025,
-          radius: 0.025,
-          walkable: false,
-          label: 'Semáforo',
-        });
+        for (const corner of [-1, 1]) {
+          addObjectToBuckets(registry, {
+            id: `signal_${tile.x}_${tile.z}_${corner}`,
+            kind: 'traffic_signal',
+            category: 'infrastructure',
+            tileX: tile.x,
+            tileZ: tile.z,
+            x: tile.x + corner * sigDistTile,
+            z: tile.z + corner * sigDistTile,
+            rotationRad: 0,
+            shape: 'circle',
+            halfW: 0.014,
+            halfD: 0.014,
+            radius: 0.014,
+            walkable: false,
+            label: 'Semáforo',
+          });
+        }
       } else if (degree === 2 && (tile.x + tile.z) % 2 === 0) {
         addObjectToBuckets(registry, {
           id: `lamp_${tile.x}_${tile.z}`,

@@ -572,6 +572,7 @@ export interface RoadVehicleSim {
   destTileKey: string;
   path: PathPoint[];
   pathIndex: number;
+  routeBlocked?: boolean;
   waitingAtSignal: boolean;
   waitingForCrosswalk: boolean;
   braking: boolean;
