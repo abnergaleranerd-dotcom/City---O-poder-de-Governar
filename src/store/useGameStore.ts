@@ -167,6 +167,7 @@ export type LeftTabId =
   | 'economy'
   | 'politics'
   | 'planning'
+  | 'defense'
   | 'indicators'
   | 'social'
   | 'objectives';

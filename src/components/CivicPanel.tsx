@@ -96,7 +96,7 @@ export function CivicPanel() {
 
 export function CivicLotPanel({tile}: {tile:TileData}) {
   const treasury = useGameStore(s => s.economy.treasury);
-  const openPlanning = useGameStore(s => s.setActiveLeftTab);
+  const openCivilDefense = useGameStore(s => s.setActiveLeftTab);
   const setZone = useGameStore(s => s.setDevelopmentZone);
   const clearance = useGameStore(s => s.dispatchOccupationClearance);
   const absoluteDay = useGameStore(s => (s.year - 1) * 360 + (s.month - 1) * 30 + s.day);
@@ -148,6 +148,6 @@ export function CivicLotPanel({tile}: {tile:TileData}) {
     <p>Pressão por ocorrências: {c.incidents}</p>
     {b && <p>{damageLabel(tile)} · Dano por inundação: {(b.floodDamage ?? 0).toFixed(0)}%</p>}
     {b?.constructionStage === 'remodeling' && <p>Recuperação do imóvel em andamento.</p>}
-    <button type="button" className={button} onClick={() => openPlanning('planning')}>Abrir ordens da Defesa Civil</button>
+    <button type="button" className={button} onClick={() => openCivilDefense('defense')}>Abrir ordens da Defesa Civil</button>
   </section>;
 }

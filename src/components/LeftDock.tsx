@@ -9,6 +9,7 @@ import {
   MapPin,
   MousePointer,
   Scale,
+  Shield,
   Target,
   TrendingUp,
 } from 'lucide-react';
@@ -58,6 +59,7 @@ export const LeftDock: React.FC = () => {
   if (zenMode) return null;
 
   const navTabs: { id: LeftTabId; label: string; icon: React.ReactNode }[] = [
+    { id: 'defense', label: 'Defesa Civil', icon: <Shield className="w-4 h-4" /> },
     { id: 'admin', label: 'Admin', icon: <Landmark className="w-4 h-4" /> },
     { id: 'economy', label: 'Economia', icon: <TrendingUp className="w-4 h-4" /> },
     { id: 'politics', label: 'Política', icon: <Scale className="w-4 h-4" /> },
@@ -75,7 +77,7 @@ export const LeftDock: React.FC = () => {
   return (
     <aside className="fixed top-12 left-3 bottom-12 z-20 flex items-start gap-2 pointer-events-none">
       {/* Compact Vertical Governance Rail */}
-      <nav className="pointer-events-auto flex flex-col gap-1 bg-[#F2F0E8] border border-[#CBC5B5] rounded-lg p-1.5 shadow-lg">
+      <nav aria-label="Gestão da cidade" className="pointer-events-auto flex max-h-full shrink-0 flex-col gap-1 overflow-y-auto bg-[#F2F0E8] border border-[#CBC5B5] rounded-lg p-1.5 shadow-lg hud-scroll">
         <button
           onClick={() => setActiveTool('select', null)}
           title="Selecionar terreno ou cidadão (Esc)"
@@ -94,10 +96,14 @@ export const LeftDock: React.FC = () => {
         {navTabs.map((tab) => (
           <button
             key={tab.id}
+            type="button"
+            aria-pressed={activeLeftTab === tab.id}
             onClick={() => setActiveLeftTab(tab.id)}
-            className={`flex flex-col items-center justify-center w-14 py-1.5 rounded text-[11px] font-medium transition-colors ${
+            className={`flex shrink-0 flex-col items-center justify-center w-14 py-1.5 rounded text-[11px] font-medium leading-tight text-center transition-colors ${
               activeLeftTab === tab.id
                 ? 'bg-[#283B49] text-[#F2F0E8] font-semibold'
+                : tab.id === 'defense'
+                ? 'bg-[#DCE7DC] text-[#30473D] hover:bg-[#CDDCCD]'
                 : 'text-[#283B49] hover:bg-[#E6E2D6]'
             }`}
           >
@@ -109,7 +115,7 @@ export const LeftDock: React.FC = () => {
 
       {/* Expandable Context Drawer (Default collapsed so >= 80% 3D viewport stays open) */}
       {activeLeftTab && (
-        <div className="pointer-events-auto w-80 max-h-full bg-[#F2F0E8] border border-[#CBC5B5] rounded-lg shadow-xl flex flex-col overflow-hidden text-[#283B49]">
+        <div className="pointer-events-auto w-80 max-w-[calc(100vw-6rem)] max-h-full bg-[#F2F0E8] border border-[#CBC5B5] rounded-lg shadow-xl flex flex-col overflow-hidden text-[#283B49]">
           <div className="px-3.5 py-2.5 bg-[#283B49] text-[#F2F0E8] flex items-center justify-between">
             <h2 className="font-display text-sm font-semibold">
               {activeLeftTab === 'admin'
@@ -120,6 +126,8 @@ export const LeftDock: React.FC = () => {
                 ? 'Política & Câmara'
                 : activeLeftTab === 'planning'
                 ? 'Planejamento & Mapas'
+                : activeLeftTab === 'defense'
+                ? 'Defesa Civil'
                 : activeLeftTab === 'social'
                 ? 'Observatório Social'
                 : activeLeftTab === 'objectives'
@@ -492,10 +500,15 @@ export const LeftDock: React.FC = () => {
               </>
             )}
 
+            {activeLeftTab === 'defense' && <CivicPanel />}
+
             {/* 4. PLANEJAMENTO & CAMADAS TEMÁTICAS */}
             {activeLeftTab === 'planning' && (
               <div className="space-y-1.5">
-                <CivicPanel />
+                <button type="button" onClick={() => setActiveLeftTab('defense')}
+                  className="w-full rounded border border-[#708B79] bg-[#DCE7DC] p-2.5 text-left font-semibold hover:bg-[#CDDCCD]">
+                  Abrir Defesa Civil
+                </button>
                 <p className="text-[11px] text-[#536877] pb-1">
                   Ative camadas para avaliar cobertura de redes, mobilidade, zoneamento e valorização urbana.
                 </p>
