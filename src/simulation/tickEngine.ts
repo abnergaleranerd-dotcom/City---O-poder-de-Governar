@@ -938,7 +938,7 @@ export function processMonthlyCycle(params: {
       year: params.year,
       category: 'Cidade',
       headline: `${conservationStats.newlyAbandoned} imóvel(is) entraram em estado de abandono`,
-      summary: 'Falta de infraestrutura básica ou baixa manutenção deteriorou construções; é possível reabilitar pelo inspetor.',
+      summary: 'Falta de infraestrutura ou de manutenção deteriorou construções. A Defesa Civil pode iniciar a recuperação dos prédios públicos.',
     });
   } else if ((socialIndicators.homelessHouseholds ?? 0) >= 2 && canEmitSocialNews('homelessness')) {
     newsToAdd.push({

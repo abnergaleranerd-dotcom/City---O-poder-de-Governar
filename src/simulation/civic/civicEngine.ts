@@ -1,6 +1,7 @@
 import { BUILDING_CATALOG, CitizenAgent, CityIndicators, EconomyState, TileData } from '../../types/game';
 import { districtAt, normalizeOccurrences, normalizePatrol, patrolMonthlyCost, stepSafetyOccurrences, type PatrolPlan, type SafetyOccurrence } from './publicSafety';
 import { stepPavement } from '../urban/roadMaintenance';
+import { normalizeCivilDefense, runCivilDefense, type CivilDefensePlan } from './civilDefense';
 
 export type CivicPolicy = 'collection' | 'shelters' | 'foodAid' | 'audit' | 'prevention';
 export interface CivicState {
@@ -9,6 +10,7 @@ export interface CivicState {
   forecast: number;
   corruption: number;
   patrol: PatrolPlan;
+  defense: CivilDefensePlan;
   occurrences: SafetyOccurrence[];
   policies: Record<CivicPolicy, boolean>;
   history: { day: number; flooded: number; displaced: number; food: number; influence: number; cost: number }[];
@@ -36,6 +38,7 @@ export const POLICY_COSTS: Record<CivicPolicy, number> = {
 const clamp = (n: number, max = 100) => Math.max(0, Math.min(max, n));
 export function createCivicState(): CivicState {
   return { seed: 41729, rain: 0, forecast: 0, corruption: 15,
+    defense: normalizeCivilDefense(undefined),
     patrol: { day: normalizePatrol(undefined), night: normalizePatrol(undefined) }, occurrences: [],
     policies: { collection: false, shelters: false, foodAid: false, audit: false, prevention: false }, history: [] };
 }
@@ -48,6 +51,7 @@ export function normalizeCivic(raw: unknown): CivicState {
   for (const k of Object.keys(s.policies) as CivicPolicy[]) s.policies[k] = r.policies?.[k] === true;
   s.patrol = { day: normalizePatrol(r.patrol?.day), night: normalizePatrol(r.patrol?.night) };
   s.occurrences = normalizeOccurrences(r.occurrences);
+  s.defense = normalizeCivilDefense(r.defense);
   s.history = Array.isArray(r.history) ? r.history.slice(-90).filter((h: any) => h && ['day','flooded','displaced','food','influence','cost'].every(k => Number.isFinite(h[k]) && h[k] >= 0)).map((h: any) => ({ day:h.day, flooded:h.flooded, displaced:h.displaced, food:h.food, influence:h.influence, cost:h.cost })) : [];
   return s;
 }
@@ -90,7 +94,7 @@ export function stepCivicDay(tiles: TileData[], citizens: CitizenAgent[], econom
   const roll = random();
   civic.forecast = Math.round(roll > (wetSeason ? 0.65 : 0.9) ? 45 + random()*65 : roll > 0.4 ? random()*18 : 0);
   const alerts: string[] = [];
-  if (civic.forecast >= 60 && previous.forecast < 60) alerts.push('Defesa Civil prevê chuva forte amanhã. Priorize drenagem, limpeza de bueiros e abrigos.');
+  if (civic.forecast >= 60 && previous.forecast < 60) alerts.push('Defesa Civil prevê chuva forte amanhã. Acompanhe as áreas de risco e as ordens de recuperação.');
   civic.corruption = clamp(civic.corruption + (civic.policies.audit ? -0.6 : 0.08));
   const monthlyCost = tiles.reduce((s,t) => s + ((t.civic?.drainage ?? 0) > 0 ? 180 : 0),0) + (Object.keys(POLICY_COSTS) as CivicPolicy[]).reduce((s,k) => s + (civic.policies[k] ? POLICY_COSTS[k] : 0),0);
   const dailyPrograms = monthlyCost + patrolMonthlyCost(civic.patrol);
@@ -168,11 +172,18 @@ export function stepCivicDay(tiles: TileData[], citizens: CitizenAgent[], econom
       citizen.health = clamp(citizen.health - Math.max(0,(home.civic?.depth ?? 0)-0.3) * (1 - 0.7*sheltered/Math.max(1,summary.displaced)),100);
     }
   }
-  if (newlyEvacuated) alerts.push(`${newlyEvacuated} construção(ões) interditada(s) pela inundação. Abra abrigos e repare os imóveis após a água baixar.`);
+  if (newlyEvacuated) alerts.push(`${newlyEvacuated} construção(ões) interditada(s) pela inundação. A Defesa Civil pode iniciar a recuperação quando a água baixar.`);
   const priorFloods = previous.history.at(-1)?.flooded ?? 0;
   if (summary.flooded && !priorFloods) alerts.push(`Alagamento em ${summary.flooded} lotes. Consulte a camada de inundação e prepare assistência.`);
   indicators.popularity = clamp(indicators.popularity + (summary.displaced > sheltered ? -0.15 : 0) - summary.food/1000);
   indicators.health = clamp(indicators.health - summary.flooded/Math.max(1,tiles.length)*0.5);
-  civic.history.push({day:absoluteDay, flooded:summary.flooded, displaced:summary.displaced, food:summary.food, influence:summary.influence, cost}); civic.history = civic.history.slice(-90);
+  const priorRecoverySpending = civic.defense.expenditure;
+  civic.defense = runCivilDefense(tiles, economy, civic.defense, absoluteDay);
+  const recoveryCost = civic.defense.expenditure - priorRecoverySpending;
+  civic.history.push({
+    day: absoluteDay, flooded: summary.flooded, displaced: summary.displaced,
+    food: summary.food, influence: summary.influence, cost: cost + recoveryCost,
+  });
+  civic.history = civic.history.slice(-90);
   return { civic, alerts };
 }

@@ -1,6 +1,7 @@
 import { adjacentRoads, stepOccupations, stepPrivateDevelopment } from '../simulation/urban/livingCity';
-import { pavementLevel, roadRepairCost, type RoadRepair } from '../simulation/urban/roadMaintenance';
+import { pavementLevel, type RoadRepair } from '../simulation/urban/roadMaintenance';
 import { normalizePatrol, patrolAtHour, type PatrolAssignment, type PatrolShift } from '../simulation/civic/publicSafety';
+import { recoveryWorkCost, startRecoveryWork } from '../simulation/civic/civilDefense';
 import { CivicState, CivicPolicy, createCivicState, normalizeCivic, normalizeCivicTile, stepCivicDay } from '../simulation/civic/civicEngine';
 import { create } from 'zustand';
 import {
@@ -248,6 +249,7 @@ export interface GameState {
   setPatrolAssignment: (shift: PatrolShift, change: Partial<PatrolAssignment>) => void;
   setDevelopmentZone: (x: number, z: number, zone: ZoningType) => void;
   maintainRoad: (x: number, z: number, repair: RoadRepair) => void;
+  setCivilDefenseActive: (active: boolean) => void;
   requestOccupationClearance: (x: number, z: number) => void;
   dispatchOccupationClearance: (x: number, z: number) => void;
   respondToOccurrence: (id: string) => void;
@@ -2180,21 +2182,32 @@ export const useGameStore = create<GameState>((set, get) => ({
     set({ tiles, thematicVersion: state.thematicVersion + 1 });
   },
 
+  setCivilDefenseActive: (active) => {
+    const state = get();
+    if (state.endGameReport || typeof active !== 'boolean' || state.civic.defense.active === active) return;
+    set({
+      civic: { ...state.civic, defense: { ...state.civic.defense, active } },
+      decisionLogs: [...state.decisionLogs, {
+        day: state.day, year: state.year,
+        text: active ? 'Defesa Civil autorizada a executar a recuperação da cidade.' : 'Novas ordens de recuperação suspensas.',
+      }],
+    });
+  },
+
   maintainRoad: (x, z, repair) => {
     const state = get();
     const tile = getTile(state.tiles, x, z);
     if (state.endGameReport || !tile || tile.road === 'none' || (repair !== 'patch' && repair !== 'resurface')) return;
-    const civic = normalizeCivicTile(tile.civic);
-    if (civic.pavingDays || civic.pavement >= 98 || (civic.depth ?? 0) >= 0.15) return;
-    const cost = roadRepairCost(tile, repair);
+    const cost = recoveryWorkCost(tile, repair);
+    if (cost === null) return;
     if (state.economy.treasury < cost) {
       state.showToast('Orçamento insuficiente para a manutenção viária.', 'error');
       return;
     }
-    if (repair === 'patch') civic.pavement = Math.min(100, civic.pavement + 24);
-    else civic.pavingDays = 2;
     const tiles = [...state.tiles];
-    tiles[z * GRID_SIZE + x] = { ...tile, civic };
+    const target = { ...tile, civic: normalizeCivicTile(tile.civic) };
+    startRecoveryWork(target, repair);
+    tiles[z * GRID_SIZE + x] = target;
     set({
       tiles, economy: { ...state.economy, treasury: state.economy.treasury - cost },
       gridVersion: state.gridVersion + 1, thematicVersion: state.thematicVersion + 1,
@@ -2268,7 +2281,7 @@ export const useGameStore = create<GameState>((set, get) => ({
       const absoluteDay = (state.year-1)*360 + (state.month-1)*30 + state.day + i;
       const result = stepCivicDay(tiles, citizens, economy, indicators, civic, absoluteDay);
       civic = result.civic;
-      for (const headline of result.alerts) news.unshift({ id: `civic_${absoluteDay}_${news.length}`, day: state.day+i, month: state.month, year: state.year, category: 'Cidade', headline, summary: 'Consulte Planejamento e selecione os lotes atingidos para agir.' });
+      for (const headline of result.alerts) news.unshift({ id: `civic_${absoluteDay}_${news.length}`, day: state.day+i, month: state.month, year: state.year, category: 'Cidade', headline, summary: 'Acompanhe a resposta da Defesa Civil na aba Planejamento.' });
       const grid = recomputeCityGridMetrics(tiles, economy, state.politics);
       indicators.housingCapacity = grid.housingCapacity;
       indicators.housingDeficit = Math.max(0, indicators.population - grid.housingCapacity);
@@ -2311,20 +2324,19 @@ export const useGameStore = create<GameState>((set, get) => ({
     const state = get();
     const tile = getTile(state.tiles,x,z);
     if (!tile || state.endGameReport || !['drainage','clean','repair'].includes(action)) return;
-    const c = normalizeCivicTile(tile.civic);
-    if (action === 'drainage' && (c.worksDays > 0 || c.drainage >= 85)) { state.showToast('Este lote já possui drenagem ou obra em andamento.', 'info'); return; }
-    if (action === 'repair' && (!tile.building || !(tile.building.floodDamage! > 0) || c.depth >= 0.15)) { state.showToast('Aguarde a água baixar e selecione uma construção danificada.', 'warning'); return; }
-    const cost = action === 'drainage' ? 12000 : action === 'clean' ? 600 : Math.round(BUILDING_CATALOG[tile.building!.type].cost*(tile.building!.floodDamage!/100)*0.6);
+    const cost = recoveryWorkCost(tile, action);
+    if (cost === null) {
+      state.showToast(
+        action === 'drainage' ? 'Este lote já possui drenagem ou obra em andamento.' : 'Aguarde a água baixar e selecione uma construção danificada.',
+        'warning',
+      );
+      return;
+    }
     if (state.economy.treasury < cost) { state.showToast('Orçamento insuficiente para esta medida.', 'error'); return; }
     const tiles = state.tiles.map(t => ({...t, building:t.building ? {...t.building} : null}));
     const target = getTile(tiles,x,z)!;
-    target.civic = c;
-    if (action === 'drainage') c.worksDays = 3;
-    if (action === 'clean') { c.litter = 0; c.upkeep = 100; }
-    if (action === 'repair') {
-      target.building!.floodDamage = 0; target.building!.condition = 100; target.building!.conservationState = 'excelente';
-      target.building!.constructionStage = 'remodeling'; target.building!.constructionProgress = 0;
-    }
+    target.civic = normalizeCivicTile(target.civic);
+    startRecoveryWork(target, action);
     const economy = {...state.economy, treasury:state.economy.treasury-cost};
     recomputeCityGridMetrics(tiles,economy,state.politics);
     set(s => ({ tiles, economy, gridVersion:s.gridVersion+1, thematicVersion:s.thematicVersion+1,

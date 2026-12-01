@@ -3,7 +3,8 @@ import { TileData, type ZoningType } from '../types/game';
 import { civicSummary, damageLabel, normalizeCivicTile, POLICY_COSTS, POLICY_LABELS, CivicPolicy } from '../simulation/civic/civicEngine';
 import { DISTRICT_NAMES, districtAt, MAX_FOOT_TEAMS, MAX_PATROL_CARS, OCCURRENCE_LABELS, patrolMonthlyCost, type District, type PatrolShift, type SafetyOccurrence } from '../simulation/civic/publicSafety';
 import { adjacentRoads } from '../simulation/urban/livingCity';
-import { pavementLevel, potholeCount, roadRepairCost } from '../simulation/urban/roadMaintenance';
+import { CIVIL_DEFENSE_DAILY_LIMIT, CIVIL_DEFENSE_WORK_LABELS, getCivilDefenseQueue } from '../simulation/civic/civilDefense';
+import { pavementLevel, potholeCount } from '../simulation/urban/roadMaintenance';
 const box = 'bg-[#E6E2D6] border border-[#CBC5B5] rounded p-2.5 space-y-2';
 const button = 'w-full rounded border border-[#CBC5B5] p-2 text-left hover:bg-[#D4CFC2] disabled:opacity-50';
 
@@ -13,6 +14,13 @@ export function CivicPanel() {
   const indicators = useGameStore(s => s.indicators);
   const toggle = useGameStore(s => s.toggleCivicPolicy);
   const setPatrol = useGameStore(s => s.setPatrolAssignment);
+  const setCivilDefenseActive = useGameStore(s => s.setCivilDefenseActive);
+  const treasury = useGameStore(s => s.economy.treasury);
+  const endGame = useGameStore(s => s.endGameReport);
+  const defense = civic.defense;
+  const { jobs, inProgress, awaitingDry } = getCivilDefenseQueue(tiles);
+  const spentToday = defense.orders.reduce((total, order) => total + order.cost, 0);
+  const nextJob = jobs.find(job => job.cost <= treasury);
   const selectTile = useGameStore(s => s.selectTile);
   const focusTile = useGameStore(s => s.sendCameraCommand);
   const damagedRoads = tiles.filter(t => t.road !== 'none' && potholeCount(t) > 0).length;
@@ -24,8 +32,30 @@ export function CivicPanel() {
   });
   return <section className={box} aria-label="Gestão social e Defesa Civil">
     <h3 className="font-semibold">Gestão social e Defesa Civil</h3>
+    <section aria-label="Ordem geral de recuperação" className="rounded border border-[#708B79] bg-[#F2F0E8] p-2.5 space-y-1.5">
+      <h4 className="font-semibold">Recuperação da cidade</h4>
+      <button type="button" disabled={Boolean(endGame)} className="w-full rounded bg-[#385347] px-2.5 py-2 text-left font-semibold text-white hover:bg-[#30473D] disabled:opacity-60"
+        onClick={() => setCivilDefenseActive(!defense.active)}>
+        {defense.active ? 'Suspender novas ordens' : 'Autorizar a Defesa Civil a recuperar a cidade'}
+      </button>
+      <p>Vistorias e até {CIVIL_DEFENSE_DAILY_LIMIT} atendimentos por dia de jogo, conforme o caixa municipal.</p>
+      <p role="status">{defense.active ? 'Ordem ativa' : 'Aguardando autorização'} · {jobs.length} na fila · {inProgress} em obra
+        {awaitingDry > 0 ? ` · ${awaitingDry} aguardando a água baixar` : ''}.</p>
+      {defense.active && jobs.length > 0 && (nextJob
+        ? <p>Próximo serviço disponível: {CIVIL_DEFENSE_WORK_LABELS[nextJob.kind]} · R$ {nextJob.cost.toLocaleString('pt-BR')}</p>
+        : <p className="font-semibold text-[#7A5124]">Serviços aguardando saldo no caixa.</p>)}
+      {defense.orders.length > 0 && <details>
+        <summary className="cursor-pointer">Últimos serviços iniciados · R$ {spentToday.toLocaleString('pt-BR')}</summary>
+        <ul className="mt-1 space-y-1">
+          {defense.orders.map(order => <li key={`${order.kind}-${order.x}-${order.z}`}>
+            {CIVIL_DEFENSE_WORK_LABELS[order.kind]} ({order.x}, {order.z}) · R$ {order.cost.toLocaleString('pt-BR')}
+          </li>)}
+        </ul>
+      </details>}
+      {defense.expenditure > 0 && <p>Total da recuperação: R$ {defense.expenditure.toLocaleString('pt-BR')}</p>}
+    </section>
     <p>Chuva hoje: <b>{civic.rain} mm/dia</b> · Amanhã: <b>{civic.forecast} mm/dia</b></p>
-    {civic.forecast >= 60 && <p role="status" className="text-red-700 font-semibold">Alerta de chuva forte: limpe bueiros e prepare abrigos.</p>}
+    {civic.forecast >= 60 && <p role="status" className="text-red-700 font-semibold">Alerta de chuva forte. Acompanhe as áreas de risco e a capacidade dos abrigos.</p>}
     <p>{summary.flooded} lotes alagados · {summary.destroyed} imóveis residenciais destruídos</p>
     <p>Desalojados estimados: {summary.displaced} · Vagas em abrigos: {civic.policies.shelters ? 80 : 0}</p>
     <p>Insegurança alimentar: {summary.food}% · Influência criminal: {summary.influence}%</p>
@@ -35,7 +65,7 @@ export function CivicPanel() {
       {civic.policies[k] ? '● Ativo' : '○ Inativo'} — {POLICY_LABELS[k]}<br/><small>R$ {POLICY_COSTS[k].toLocaleString('pt-BR')}/mês</small>
     </button>)}
     <h4 className="font-semibold">Vias e patrulhamento</h4>
-    <p>{damagedRoads} trechos com buracos. Selecione uma via para ordenar a manutenção.</p>
+    <p>{damagedRoads} trechos com buracos. A Defesa Civil encaminha a manutenção pela ordem geral.</p>
     <p>Escalas: R$ {patrolMonthlyCost(civic.patrol).toLocaleString('pt-BR')}/mês.</p>
     {([['day', 'Diurno · 7h–19h'], ['night', 'Noturno · 19h–7h']] as [PatrolShift, string][]).map(([shift, title]) => (
       <fieldset key={shift} className="rounded border border-[#CBC5B5] p-2 space-y-1">
@@ -61,14 +91,12 @@ export function CivicPanel() {
     <table className="w-full text-[11px]"><thead><tr><th>Bairro</th><th>Alagados</th><th>Fome</th><th>Influência</th></tr></thead><tbody>{districtRows.map(d => <tr key={d.name}><td>{d.name}</td><td>{d.flooded}</td><td>{d.food}%</td><td>{d.influence}%</td></tr>)}</tbody></table>
     <h4 className="font-semibold">Últimos dias</h4>
     <table className="w-full text-[11px]"><thead><tr><th>Dia</th><th>Alagados</th><th>Desalojados</th><th>Custo</th></tr></thead><tbody>{civic.history.slice(-5).map(h => <tr key={h.day}><td>{h.day}</td><td>{h.flooded}</td><td>{h.displaced}</td><td>R$ {h.cost}</td></tr>)}</tbody></table>
-    <p className="text-[11px]">Selecione um lote para construir drenagem, limpar bueiros ou reconstruir. A drenagem leva 3 dias. A influência criminal evolui gradualmente conforme serviços e prevenção.</p>
   </section>;
 }
 
 export function CivicLotPanel({tile}: {tile:TileData}) {
-  const act = useGameStore(s => s.civicAction);
   const treasury = useGameStore(s => s.economy.treasury);
-  const maintain = useGameStore(s => s.maintainRoad);
+  const openPlanning = useGameStore(s => s.setActiveLeftTab);
   const setZone = useGameStore(s => s.setDevelopmentZone);
   const clearance = useGameStore(s => s.dispatchOccupationClearance);
   const absoluteDay = useGameStore(s => (s.year - 1) * 360 + (s.month - 1) * 30 + s.day);
@@ -88,10 +116,7 @@ export function CivicLotPanel({tile}: {tile:TileData}) {
     {tile.road !== 'none' && <div className="space-y-1">
       <p>Pavimento <b>{Math.round(pavementLevel(tile))}%</b> · {potholeCount(tile)} buraco(s)</p>
       {c.pavingDays > 0 && <p>Recapeamento em andamento · {c.pavingDays} dia(s)</p>}
-      <button className={button} disabled={treasury < roadRepairCost(tile, 'patch') || c.pavingDays > 0 || c.pavement >= 98 || c.depth >= 0.15}
-        onClick={() => maintain(tile.x, tile.z, 'patch')}>Tapa-buracos — R$ {roadRepairCost(tile, 'patch').toLocaleString('pt-BR')}</button>
-      <button className={button} disabled={treasury < roadRepairCost(tile, 'resurface') || c.pavingDays > 0 || c.pavement >= 98 || c.depth >= 0.15}
-        onClick={() => maintain(tile.x, tile.z, 'resurface')}>Recapear em 2 dias — R$ {roadRepairCost(tile, 'resurface').toLocaleString('pt-BR')}</button>
+
     </div>}
     {showZoning && <label className="block">Zoneamento do lote <select value={tile.zone ?? 'none'} onChange={event => setZone(tile.x, tile.z, event.target.value as ZoningType)}>
       <option value="none">Sem destinação</option><option value="residential">Residencial</option>
@@ -122,8 +147,7 @@ export function CivicLotPanel({tile}: {tile:TileData}) {
     <p>Insegurança alimentar: {c.food.toFixed(0)}% · Influência criminal: {c.influence.toFixed(0)}%</p>
     <p>Pressão por ocorrências: {c.incidents}</p>
     {b && <p>{damageLabel(tile)} · Dano por inundação: {(b.floodDamage ?? 0).toFixed(0)}%</p>}
-    <button className={button} disabled={treasury<12000 || c.worksDays>0 || c.drainage>=85} onClick={() => act(tile.x,tile.z,'drainage')}>Construir drenagem — R$ 12.000 + R$ 180/mês</button>
-    <button className={button} disabled={treasury<600} onClick={() => act(tile.x,tile.z,'clean')}>Limpar bueiros e conservar rede — R$ 600</button>
-    {b && (b.floodDamage ?? 0)>0 && <button className={button} disabled={c.depth>=0.15} onClick={() => act(tile.x,tile.z,'repair')}>Reparar / reconstruir — 60% do valor proporcional ao dano</button>}
+    {b?.constructionStage === 'remodeling' && <p>Recuperação do imóvel em andamento.</p>}
+    <button type="button" className={button} onClick={() => openPlanning('planning')}>Abrir ordens da Defesa Civil</button>
   </section>;
 }
