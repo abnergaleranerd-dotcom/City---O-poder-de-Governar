@@ -16,6 +16,17 @@ export const CIVIL_DEFENSE_WORK_LABELS: Record<CivilDefenseWork, string> = {
 export const CIVIL_DEFENSE_DAILY_LIMIT = 4;
 export const RAIN_PROGRAM_DAYS = 90;
 export const SHELTER_CAPACITY = 80;
+export const RAIN_BUDGET_OPTIONS = [60_000, 120_000, 240_000] as const;
+export const RAIN_PRIORITIES = {
+  shelter: { label: 'Abrigo e alimentação', detail: 'Reforça acolhimento, ajuda alimentar e reparo de moradias.' },
+  roads: { label: 'Reabertura de vias', detail: 'Mobiliza bombeamento nas vias alagadas e prioriza o reparo de ruas e avenidas.' },
+  drainage: { label: 'Drenagem permanente', detail: 'Prioriza bueiros e redes que protegem moradias, vias e serviços nas próximas chuvas.' },
+} as const;
+export type RainPriority = keyof typeof RAIN_PRIORITIES;
+
+export function parseRainPriority(value: unknown): RainPriority | null {
+  return typeof value === 'string' && Object.hasOwn(RAIN_PRIORITIES, value) ? value as RainPriority : null;
+}
 
 export function normalizeEvacuees(raw: unknown): string[] {
   return Array.isArray(raw)
@@ -35,6 +46,14 @@ export interface RainResponse {
   unhoused: number;
   shelterOpen: boolean;
   shelterBlocked: boolean;
+  priority: RainPriority | null;
+  budget: number;
+  budgetSpent: number;
+  emergencySpent: number;
+  closureDays: number;
+  assistedFamilyIds: string[];
+  initialRisk: number | null;
+  finalRisk: number | null;
 }
 
 export function normalizeRainResponse(raw: unknown): RainResponse | null {
@@ -45,13 +64,65 @@ export function normalizeRainResponse(raw: unknown): RainResponse | null {
   if (startedDay === 0) return null;
   const lastDay = Math.max(startedDay - 1, Math.min(count(value.lastDay), startedDay + RAIN_PROGRAM_DAYS - 1));
   const displacedIds = normalizeEvacuees(value.displacedIds);
+  const priority = parseRainPriority(value.priority);
+  const budget = priority ? Math.min(RAIN_BUDGET_OPTIONS[2], count(value.budget)) : 0;
   return {
-    startedDay, lastDay, displacedIds,
+    startedDay, lastDay, displacedIds, priority, budget,
+    budgetSpent: Math.min(budget, count(value.budgetSpent)),
+    emergencySpent: Math.min(budget, count(value.budgetSpent), count(value.emergencySpent)),
+    closureDays: count(value.closureDays), assistedFamilyIds: normalizeEvacuees(value.assistedFamilyIds),
+    initialRisk: value.initialRisk == null ? null : count(value.initialRisk),
+    finalRisk: value.finalRisk == null ? null : count(value.finalRisk),
     worksStarted: count(value.worksStarted), spent: count(value.spent),
     peakFlooded: count(value.peakFlooded), destroyedHomes: count(value.destroyedHomes),
     sheltered: Math.min(SHELTER_CAPACITY, count(value.sheltered)), unhoused: count(value.unhoused),
     shelterOpen: value.shelterOpen === true, shelterBlocked: value.shelterBlocked === true,
   };
+}
+
+export function getRainWorkBudget(response: RainResponse | null, emergencyToday = 0): number {
+  if (!response?.priority) return Infinity;
+  const reserve = response.priority === 'drainage'
+    ? 0 : Math.max(0, Math.floor(response.budget / 4) - response.emergencySpent - emergencyToday);
+  return Math.max(0, response.budget - response.budgetSpent - emergencyToday - reserve);
+}
+
+export function isEssentialFloodService(tile: TileData): boolean {
+  const service = tile.building && BUILDING_CATALOG[tile.building.type];
+  return Boolean(service && (service.healthBonus > 0 || service.educationBonus > 0 ||
+    service.powerProvided > 0 || service.waterProvided > 0));
+}
+
+export function countRainRisk(tiles: TileData[]): number {
+  return tiles.filter(tile => tile.terrain !== 'hill' &&
+    (tile.road !== 'none' || isEssentialFloodService(tile) ||
+      (tile.building && BUILDING_CATALOG[tile.building.type].housingCapacity > 0)) &&
+    (tile.civic?.drainage ?? 0) * (tile.civic?.upkeep ?? 100) / 100 < 60).length;
+}
+
+export const RECOVERY_MAP_LEGEND = {
+  blocked: { label: 'Via bloqueada', color: '#f27570' },
+  road: { label: 'Via reaberta', color: '#69d3a9' },
+  serviceClosed: { label: 'Serviço interrompido', color: '#c3a2f4' },
+  serviceOpen: { label: 'Serviço retomado', color: '#72d8ed' },
+  home: { label: 'Moradia em recuperação', color: '#f8bd64' },
+} as const;
+export type RecoveryMapStatus = keyof typeof RECOVERY_MAP_LEGEND;
+
+export function getRecoveryMapStatus(tile: TileData, day: number): RecoveryMapStatus | null {
+  const civic = tile.civic;
+  const recent = (change?: number) => change !== undefined && change <= day && day - change < 14;
+  if (tile.road !== 'none') {
+    if ((civic?.depth ?? 0) >= 0.45) return 'blocked';
+    if (recent(civic?.roadRecoveryDay)) return 'road';
+  }
+  if (isEssentialFloodService(tile)) {
+    if (civic?.interruptedService || (civic?.depth ?? 0) >= 0.45 || (tile.building?.floodDamage ?? 0) >= 60) return 'serviceClosed';
+    if (recent(civic?.serviceRecoveryDay)) return 'serviceOpen';
+  }
+  if (tile.building && BUILDING_CATALOG[tile.building.type].housingCapacity > 0 &&
+      ((tile.building.floodDamage ?? 0) >= 1 || civic?.repairingFloodHome)) return 'home';
+  return null;
 }
 
 export function preventiveDrainagePriority(tile: TileData): number {
@@ -145,6 +216,7 @@ export function startRecoveryWork(tile: TileData, kind: CivilDefenseWork): void 
     case 'repair':
     case 'rehabilitate': {
       const b = tile.building!;
+      if (kind === 'repair' && BUILDING_CATALOG[b.type].housingCapacity > 0) civic.repairingFloodHome = true;
       b.floodDamage = 0;
       b.condition = 100;
       b.conservationState = 'excelente';
@@ -162,7 +234,7 @@ export function startRecoveryWork(tile: TileData, kind: CivilDefenseWork): void 
   }
 }
 
-export function getCivilDefenseQueue(tiles: TileData[], preventive = false, contractedSites: readonly { x: number; z: number }[] = []) {
+export function getCivilDefenseQueue(tiles: TileData[], preventive = false, contractedSites: readonly { x: number; z: number }[] = [], priorityFocus: RainPriority | null = null) {
   const jobs: WorkCandidate[] = [];
   let awaitingDry = 0;
   let inProgress = 0;
@@ -205,7 +277,7 @@ export function getCivilDefenseQueue(tiles: TileData[], preventive = false, cont
     } else if (!flood && deteriorated) {
       kind = 'rehabilitate';
       priority = 105 + (35 - b.condition) + (BUILDING_CATALOG[b.type].healthBonus > 0 ? 18 : 0);
-    } else if (prevention > 0 && roadWear < 2) {
+    } else if (prevention > 0 && (roadWear < 2 || priorityFocus === 'drainage')) {
       kind = 'drainage';
       priority = prevention;
     } else if (!flood && tile.road !== 'none' && roadWear > 0) {
@@ -214,6 +286,10 @@ export function getCivilDefenseQueue(tiles: TileData[], preventive = false, cont
     } else {
       continue;
     }
+
+    if (priorityFocus === 'roads' && tile.road !== 'none') priority += 160;
+    if (priorityFocus === 'drainage' && (kind === 'drainage' || kind === 'clean')) priority += 160;
+    if (priorityFocus === 'shelter' && kind === 'repair' && BUILDING_CATALOG[b!.type].housingCapacity > 0) priority += 160;
 
     const cost = recoveryWorkCost(tile, kind);
     if (cost !== null) jobs.push({ tile, kind, priority, x: tile.x, z: tile.z, cost });
@@ -231,13 +307,15 @@ export function runCivilDefense(
   preventive = false,
   contractedSites: readonly { x: number; z: number }[] = [],
   committed = 0,
+  priority: RainPriority | null = null,
+  limit = Infinity,
 ): CivilDefensePlan {
   if (!plan.active || plan.lastDay >= absoluteDay) return plan;
   const orders: WorkOrder[] = [];
   let spent = 0;
-  for (const { tile, kind, x, z, cost } of getCivilDefenseQueue(tiles, preventive, contractedSites).jobs) {
+  for (const { tile, kind, x, z, cost } of getCivilDefenseQueue(tiles, preventive, contractedSites, priority).jobs) {
     if (orders.length >= CIVIL_DEFENSE_DAILY_LIMIT) break;
-    if (spent + cost > economy.treasury - committed) continue;
+    if (spent + cost > Math.min(economy.treasury - committed, limit)) continue;
     startRecoveryWork(tile, kind);
     orders.push({ kind, x, z, cost });
     spent += cost;

@@ -4,9 +4,11 @@ import { useGameStore } from '../store/useGameStore';
 import { civicSummary, findHeavyRain, POLICY_COSTS } from '../simulation/civic/civicEngine';
 import {
   CIVIL_DEFENSE_DAILY_LIMIT, CIVIL_DEFENSE_WORK_LABELS, getCivilDefenseQueue,
-  RAIN_PROGRAM_DAYS, SHELTER_CAPACITY,
+  getRainWorkBudget, getRecoveryMapStatus, RAIN_BUDGET_OPTIONS, RAIN_PRIORITIES, RAIN_PROGRAM_DAYS, SHELTER_CAPACITY,
+  type RainPriority,
 } from '../simulation/civic/civilDefense';
 import { DISTRICT_NAMES, districtAt, OCCURRENCE_LABELS, type District } from '../simulation/civic/publicSafety';
+import type { compareRainResponses } from '../simulation/civic/rainProjection';
 import { CONTRACT_PHASE_LABELS, contractCommitment, createDrainageContract, isContractActive } from '../simulation/civic/drainageContract';
 
 const money = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL', maximumFractionDigits: 0 });
@@ -130,6 +132,12 @@ export function MayorCabinet() {
   const authorize = useGameStore(s => s.authorizeRainResponse);
   const advanceDay = useGameStore(s => s.advanceToNextDay);
   const setDefenseActive = useGameStore(s => s.setCivilDefenseActive);
+  const thematicMode = useGameStore(s => s.thematicMode);
+  const [priority, setPriority] = useState<RainPriority>('drainage');
+  const [budget, setBudget] = useState<number>(RAIN_BUDGET_OPTIONS[0]);
+  const [projection, setProjection] = useState<{ key: string; reports: Awaited<ReturnType<typeof compareRainResponses>> } | null>(null);
+  const [projectionBusy, setProjectionBusy] = useState(false);
+  const [projectionError, setProjectionError] = useState(false);
   const setThematicMode = useGameStore(s => s.setThematicMode);
   const setActiveLeftTab = useGameStore(s => s.setActiveLeftTab);
   const sendCameraCommand = useGameStore(s => s.sendCameraCommand);
@@ -138,18 +146,41 @@ export function MayorCabinet() {
   const elapsed = response ? response.lastDay - response.startedDay + 1 : 0;
   const completed = elapsed >= RAIN_PROGRAM_DAYS;
   const preparing = Boolean(response && civic.defense.active && !completed);
+  const priorityInEffect = response?.priority ?? null;
+  const hasStrategy = priorityInEffect !== null;
+  const remaining = response && hasStrategy ? response.budget - response.budgetSpent : Infinity;
+  const offerStrategy = !completed && !hasStrategy;
   const contract = civic.drainageContract;
   const { jobs, inProgress, awaitingDry } = useMemo(() =>
-    getCivilDefenseQueue(tiles, !completed, isContractActive(contract) ? contract.sites : []), [tiles, completed, contract]);
+    getCivilDefenseQueue(tiles, !completed && (!priorityInEffect || priorityInEffect === 'drainage'),
+      isContractActive(contract) ? contract.sites : [], priorityInEffect),
+  [tiles, completed, contract, priorityInEffect]);
   const summary = useMemo(() => civicSummary(tiles, { population }), [tiles, population]);
   const downpour = findHeavyRain(civic, day);
   const dayCost = response?.shelterOpen && !completed && !civic.policies.shelters ? POLICY_COSTS.shelters / 30 : 0;
-  const nextJob = jobs.find(job => job.cost <= treasury - dayCost - contractCommitment(contract));
+  const nextJob = jobs.find(job => job.cost <= Math.min(getRainWorkBudget(response, dayCost), treasury - dayCost - contractCommitment(contract)));
   const focus = useMemo(() => tiles.reduce<(typeof tiles)[number] | undefined>((deepest, tile) =>
     (tile.building || tile.road !== 'none') && (tile.civic?.depth ?? 0) >= 0.15 &&
     (tile.civic?.depth ?? 0) > (deepest?.civic?.depth ?? 0) ? tile : deepest,
-  undefined), [tiles]) ?? jobs[0]?.tile;
+  undefined), [tiles]) ?? tiles.find(tile => getRecoveryMapStatus(tile, day)) ?? jobs[0]?.tile;
   const daysToRain = downpour ? downpour.day - day : -1;
+  const projectionKey = `${day}:${priority}:${budget}`;
+  const projected = projection?.key === projectionKey ? projection.reports : null;
+  async function compareTiming() {
+    if (!downpour) return;
+    const { tiles, citizens, economy, indicators, civic } = useGameStore.getState();
+    setProjectionBusy(true);
+    setProjectionError(false);
+    try {
+      const { compareRainResponses } = await import('../simulation/civic/rainProjection');
+      const reports = await compareRainResponses({ tiles, citizens, economy, indicators, civic, day, stormDay: downpour.day, priority, budget });
+      setProjection({ key: projectionKey, reports });
+    } catch {
+      setProjectionError(true);
+    } finally {
+      setProjectionBusy(false);
+    }
+  }
   const previousWater = civic.history.at(-2)?.urbanWater;
   const receding = previousWater !== undefined &&
     summary.urbanWater < previousWater - Math.max(0.1, previousWater * 0.03);
@@ -163,7 +194,7 @@ export function MayorCabinet() {
       : wasFlooded
         ? { title: 'A água recuou', message: 'Já dá para circular pelas ruas. Imóveis danificados ainda podem precisar de reparo e as famílias desalojadas seguem em acompanhamento.' }
         : preparing
-          ? { title: 'Equipes em campo', message: 'A ordem foi registrada. Acompanhe a limpeza dos bueiros e as obras de drenagem antes da chuva.' }
+          ? { title: 'Equipes em campo', message: 'A ordem foi registrada. Acompanhe os trabalhos e a verba disponível para os próximos dias.' }
           : { title: 'Primeiro desafio do mandato', message: `A Defesa Civil de ${cityName} entregou o boletim de verão. Você pode mobilizar as equipes antes que a chuva interrompa as ruas e os serviços.` };
   const forecastText = daysToRain === 0 ? 'Chuva forte prevista para hoje'
     : daysToRain > 0 ? `Chuva forte prevista em ${daysToRain} ${daysToRain === 1 ? 'dia' : 'dias'}`
@@ -171,7 +202,7 @@ export function MayorCabinet() {
 
   function showRiskArea() {
     if (!focus) return;
-    setThematicMode(summary.urbanFlooded ? 'flood' : 'drainage');
+    setThematicMode(tiles.some(tile => getRecoveryMapStatus(tile, day)) ? 'recovery' : summary.urbanFlooded ? 'flood' : 'drainage');
     sendCameraCommand({ type: 'focus_tile', x: focus.x, z: focus.z });
     if (window.matchMedia('(max-width: 639px)').matches) setActiveLeftTab(null);
   }
@@ -185,10 +216,66 @@ export function MayorCabinet() {
         {forecastText && <p className="mt-2.5 border-t border-[#739589]/45 pt-2 font-semibold text-[#EAD2A4]">
           {forecastText} · {downpour?.millimeters} mm
         </p>}
-        {!completed && !preparing && (
-          <button type="button" onClick={authorize} disabled={ended || hasPendingDecision}
-            className="mt-3 w-full rounded-md bg-[#F8F5E9] px-3 py-2.5 text-left font-semibold text-[#234237] hover:bg-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#EAD2A4] disabled:opacity-60">
-            {response ? 'Retomar preparação' : 'Preparar a cidade para as chuvas'}
+        {offerStrategy && (
+          <div className="mt-3 space-y-2 border-t border-[#739589]/45 pt-2.5">
+            <label className="block font-semibold" htmlFor="rain-priority">Prioridade da operação</label>
+            <select id="rain-priority" value={priority} onChange={e => setPriority(e.target.value as RainPriority)}
+              className="w-full rounded-md border border-[#739589] bg-[#223D37] p-2 text-[#F8F5E9]">
+              {Object.entries(RAIN_PRIORITIES).map(([id, option]) => <option key={id} value={id}>{option.label}</option>)}
+            </select>
+            <p className="text-[#DDE8DF]">{RAIN_PRIORITIES[priority].detail}</p>
+            <label className="flex flex-wrap items-center justify-between gap-1.5 font-semibold" htmlFor="rain-budget">
+              Limite de gasto
+              <select id="rain-budget" value={budget} onChange={e => setBudget(Number(e.target.value))}
+                className="rounded-md border border-[#739589] bg-[#223D37] p-1.5 text-[#F8F5E9]">
+                {RAIN_BUDGET_OPTIONS.map(limit => <option key={limit} value={limit}>{money.format(limit)}</option>)}
+              </select>
+            </label>
+            <button type="button" onClick={() => authorize(priority, budget)} disabled={ended || hasPendingDecision}
+              className="w-full rounded-md bg-[#F8F5E9] px-3 py-2 text-left font-semibold text-[#234237] hover:bg-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#EAD2A4] disabled:opacity-60">
+              {response ? 'Autorizar prioridade e verba' : 'Preparar a cidade para as chuvas'}
+            </button>
+            {!response && daysToRain > 0 && (
+              <details className="text-[#DDE8DF]">
+                <summary className="cursor-pointer font-semibold">Comparar os prazos de resposta</summary>
+                <p className="mt-1">Projeção de 14 dias com a mesma previsão de chuva.</p>
+                <button type="button" onClick={compareTiming} disabled={projectionBusy}
+                  className="mt-1.5 rounded border border-[#739589] px-2 py-1 font-semibold text-[#F8F5E9] disabled:opacity-60">
+                  {projectionBusy ? 'Calculando…' : 'Comparar agir hoje e no dia da chuva'}
+                </button>
+                {projectionError && <p role="status" className="mt-1">A projeção falhou. Tente novamente.</p>}
+                {projected && <table aria-label="Comparação de resposta à chuva" className="mt-2 w-full border-collapse text-left text-xs">
+                  <thead>
+                    <tr><th scope="col" className="pr-1">Indicador</th><th scope="col" className="pr-1">Hoje</th><th scope="col">Na chuva</th></tr>
+                  </thead>
+                  <tbody>
+                    {([
+                      ['Gasto da operação', money.format(projected.early.budgetSpent), money.format(projected.late.budgetSpent)],
+                      ['Dias com vias fechadas', projected.early.closureDays, projected.late.closureDays],
+                      ['Famílias atendidas', projected.early.assistedFamilyIds.length, projected.late.assistedFamilyIds.length],
+                      ['Pontos com drenagem insuficiente', projected.early.finalRisk, projected.late.finalRisk],
+                    ] as const).map(([label, early, late]) => (
+                      <tr key={label} className="border-t border-[#739589]/45">
+                        <th scope="row" className="py-1 pr-1 font-medium">{label}</th><td className="pr-1">{early}</td><td>{late}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>}
+              </details>
+            )}
+          </div>
+        )}
+        {hasStrategy && response && (
+          <div className="mt-3 border-t border-[#739589]/45 pt-2.5">
+            <p className="font-semibold">{RAIN_PRIORITIES[priorityInEffect!].label}</p>
+            <p className="text-[#DDE8DF]">{money.format(remaining)} disponíveis de {money.format(response.budget)}</p>
+            <progress aria-label="Verba da operação utilizada" className="mt-1.5 h-1.5 w-full accent-[#EAD2A4]" max={response.budget} value={response.budgetSpent} />
+          </div>
+        )}
+        {!completed && !preparing && hasStrategy && (
+          <button type="button" onClick={() => authorize()} disabled={ended || hasPendingDecision}
+            className="mt-2 w-full rounded-md bg-[#F8F5E9] px-3 py-2 text-left font-semibold text-[#234237] hover:bg-white disabled:opacity-60">
+            Retomar operação
           </button>
         )}
         {preparing && <div className="mt-3 space-y-2">
@@ -213,6 +300,14 @@ export function MayorCabinet() {
           <div><dt>Desalojados estimados</dt><dd className="text-base font-semibold">{summary.displaced}</dd></div>
           <div><dt>Caixa municipal</dt><dd className="text-base font-semibold">{money.format(treasury)}</dd></div>
         </dl>
+        <button type="button" aria-pressed={thematicMode === 'recovery'}
+          onClick={() => {
+            setThematicMode(thematicMode === 'recovery' ? 'normal' : 'recovery');
+            if (thematicMode !== 'recovery' && window.matchMedia('(max-width: 639px)').matches) setActiveLeftTab(null);
+          }}
+          className="mt-3 rounded border border-[#A9BCAC] bg-[#E9F1E8] px-2.5 py-1.5 font-semibold text-[#29493F]">
+          {thematicMode === 'recovery' ? 'Voltar ao mapa normal' : 'Ver mapa de recuperação'}
+        </button>
         {focus && <button type="button" onClick={showRiskArea}
           className="mt-3 flex items-center gap-1.5 font-semibold text-[#2D4D42] underline underline-offset-2">
           <MapPin size={14} aria-hidden /> Ver bairro {DISTRICT_NAMES[districtAt(focus.x)]} no mapa
@@ -224,7 +319,7 @@ export function MayorCabinet() {
         <dl className="mt-2 space-y-2 leading-relaxed">
           <div className="border-b border-[#E7E1D4] pb-2">
             <dt className="font-semibold">Defesa Civil</dt>
-            <dd>{preparing ? 'Ordem ativa. Equipes monitoram a chuva e priorizam os locais de risco.'
+            <dd>{preparing ? (remaining === 0 ? 'Verba da operação utilizada. As equipes acompanham os serviços em andamento.' : 'Equipes em campo executam as prioridades autorizadas.')
               : completed ? 'Balanço dos 90 dias disponível abaixo.' : 'Aguardando autorização para iniciar a prevenção.'}</dd>
           </div>
           <div className="border-b border-[#E7E1D4] pb-2">
@@ -233,11 +328,11 @@ export function MayorCabinet() {
             {awaitingDry > 0 && <dd>{awaitingDry} locais aguardando a água baixar.</dd>}
             {preparing && jobs.length > 0 && <dd>{nextJob
               ? `Próximo serviço viável: ${CIVIL_DEFENSE_WORK_LABELS[nextJob.kind]} · ${money.format(nextJob.cost)}.`
-              : 'Serviços aguardando saldo no caixa.'}</dd>}
+              : 'Serviços aguardando verba disponível.'}</dd>}
           </div>
           <div>
             <dt className="font-semibold">Assistência Social</dt>
-            <dd>{response?.shelterBlocked && !completed ? 'Abertura do abrigo aguardando saldo no caixa.'
+            <dd>{response?.shelterBlocked && !completed ? 'Abertura do abrigo aguardando verba disponível.'
               : (response?.shelterOpen && !completed) || civic.policies.shelters
                 ? `Abrigo disponível · ${response?.sheltered ?? 0} de ${SHELTER_CAPACITY} vagas ocupadas no último registro.`
                 : 'Abrigo temporário abre quando há risco imediato ou pessoas desalojadas.'}</dd>
@@ -255,6 +350,11 @@ export function MayorCabinet() {
             <div><dt>Gasto acumulado</dt><dd className="font-semibold">{money.format(response.spent)}</dd></div>
             <div><dt>Pico de lotes alagados</dt><dd className="font-semibold">{response.peakFlooded}</dd></div>
             <div><dt>Moradias destruídas no período</dt><dd className="font-semibold">{response.destroyedHomes}</dd></div>
+            <div><dt>Dias com vias bloqueadas</dt><dd className="font-semibold">{response.closureDays}</dd></div>
+            <div><dt>Famílias acolhidas ou com ajuda alimentar</dt><dd className="font-semibold">{response.assistedFamilyIds.length}</dd></div>
+            {response.initialRisk !== null && response.finalRisk !== null && (
+              <div><dt>Pontos com drenagem insuficiente</dt><dd className="font-semibold">{response.initialRisk} → {response.finalRisk}</dd></div>
+            )}
             <div><dt>Pessoas atingidas</dt><dd className="font-semibold">{response.displacedIds.length}</dd></div>
             <div><dt>Ainda sem moradia ou abrigo</dt><dd className="font-semibold">{response.unhoused}</dd></div>
           </dl>

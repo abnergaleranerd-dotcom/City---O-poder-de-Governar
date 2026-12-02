@@ -1,8 +1,8 @@
 import { adjacentRoads, stepOccupations, stepPrivateDevelopment } from '../simulation/urban/livingCity';
 import { pavementLevel, type RoadRepair } from '../simulation/urban/roadMaintenance';
 import { DISTRICT_NAMES, normalizePatrol, patrolAtHour, type District, type PatrolAssignment, type PatrolShift } from '../simulation/civic/publicSafety';
-import { normalizeRainResponse, recoveryWorkCost, startRecoveryWork } from '../simulation/civic/civilDefense';
-import { createDrainageContract, drainContractCovers, isContractActive } from '../simulation/civic/drainageContract';
+import { countRainRisk, normalizeRainResponse, parseRainPriority, RAIN_BUDGET_OPTIONS, RAIN_PROGRAM_DAYS, recoveryWorkCost, startRecoveryWork, type RainPriority } from '../simulation/civic/civilDefense';
+import { contractCommitment, createDrainageContract, drainContractCovers, isContractActive } from '../simulation/civic/drainageContract';
 import { CivicState, CivicPolicy, createCivicState, normalizeCivic, normalizeCivicTile, stepCivicDay } from '../simulation/civic/civicEngine';
 import { create } from 'zustand';
 import {
@@ -254,7 +254,7 @@ export interface GameState {
   maintainRoad: (x: number, z: number, repair: RoadRepair) => void;
   setCivilDefenseActive: (active: boolean) => void;
   setEmergencyFoodSupply: (active: boolean) => void;
-  authorizeRainResponse: () => void;
+  authorizeRainResponse: (priority?: RainPriority, budget?: number) => void;
   authorizeDrainageContract: (district: District) => void;
   requestOccupationClearance: (x: number, z: number) => void;
   dispatchOccupationClearance: (x: number, z: number) => void;
@@ -2213,14 +2213,28 @@ export const useGameStore = create<GameState>((set, get) => ({
     });
   },
 
-  authorizeRainResponse: () => {
+  authorizeRainResponse: (priority, budget) => {
     const state = get();
-    if (state.endGameReport || (state.civic.rainResponse && state.civic.defense.active)) return;
-    const startedDay = (state.year - 1) * 360 + (state.month - 1) * 30 + state.day;
+    const response = state.civic.rainResponse;
+    const strategy = parseRainPriority(priority);
+    const day = (state.year - 1) * 360 + (state.month - 1) * 30 + state.day;
+    if (state.endGameReport || (response && day >= response.startedDay + RAIN_PROGRAM_DAYS)) return;
+    if (response && state.civic.defense.active && (!strategy || response.priority)) return;
+    if (strategy && !response?.priority) {
+      if (!RAIN_BUDGET_OPTIONS.some(option => option === budget)) return;
+      if (budget! > state.economy.treasury - contractCommitment(state.civic.drainageContract)) {
+        state.showToast('Saldo disponível insuficiente para autorizar essa verba.', 'warning');
+        return;
+      }
+    }
+    const risk = response?.initialRisk ?? countRainRisk(state.tiles);
+    const plan = response?.priority
+      ? response
+      : normalizeRainResponse({ ...response, startedDay: response?.startedDay ?? day, priority: strategy, budget, initialRisk: risk, finalRisk: risk });
     set({
       civic: {
         ...state.civic,
-        rainResponse: state.civic.rainResponse ?? normalizeRainResponse({ startedDay }),
+        rainResponse: plan,
         defense: { ...state.civic.defense, active: true },
       },
       tutorialProgress: withTutorialStep(state.tutorialProgress, 'adminDecisionMade'),

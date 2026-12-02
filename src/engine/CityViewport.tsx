@@ -49,6 +49,8 @@ import {
 } from './terrainAndRoads';
 import { createTrafficAndCitizenSystem } from './entities3D';
 import { createFootPatrols, createLivingCityVisuals } from './livingCityVisuals';
+import { RECOVERY_MAP_LEGEND } from '../simulation/civic/civilDefense';
+import { createFloodSurface, createRecoveryMarks } from './floodVisuals';
 import { patrolAtHour } from '../simulation/civic/publicSafety';
 import { createNaturalEnvironment } from './environment3D';
 import { ambientAudioEngine } from '../audio/ambientAudio';
@@ -60,8 +62,6 @@ const _sunDir = new THREE.Vector3(0.4, 0.75, 0.3);
 const _skyColor = new THREE.Color();
 const _sunColor = new THREE.Color();
 const _stormSky = new THREE.Color(0x697d90);
-const _whiteWater = new THREE.Color(0x75b9cc);
-const _deepWater = new THREE.Color(0x20566e);
 
 // 6-phase realistic Brazilian sky & sun palette
 const _skyMadrugada = new THREE.Color(0x091326);
@@ -177,6 +177,8 @@ function getCameraLimits(mode: CameraMode, isSoftwareGl: boolean) {
 }
 
 export const CityViewport: React.FC = () => {
+  const recoveryMode = useGameStore(s => s.thematicMode === 'recovery');
+  const cabinetOpen = useGameStore(s => s.activeLeftTab === 'cabinet');
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [contextLost, setContextLost] = useState(false);
   const [recoveryEpoch, setRecoveryEpoch] = useState(0);
@@ -390,16 +392,8 @@ export const CityViewport: React.FC = () => {
       });
     }
 
-    const floodGeo = new THREE.PlaneGeometry(TILE_WORLD_SIZE, TILE_WORLD_SIZE);
-    floodGeo.rotateX(-Math.PI / 2);
-    const floodMat = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.66, depthWrite: false });
-    const floodMesh = new THREE.InstancedMesh(floodGeo, floodMat, GRID_SIZE * GRID_SIZE);
-    floodMesh.count = 0;
-    floodMesh.frustumCulled = false;
-    floodMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    scene.add(floodMesh);
-    const floodTransform = new THREE.Object3D();
-    const floodColor = new THREE.Color();
+    const floodSurface = createFloodSurface(scene);
+    const recoveryMarks = createRecoveryMarks(scene);
     const displayedWater = new Float32Array(GRID_SIZE * GRID_SIZE);
     const waterAtChange = new Float32Array(displayedWater.length);
     let waterTransition = 1;
@@ -793,6 +787,9 @@ export const CityViewport: React.FC = () => {
     let lastGhostKey = '';
     let lastGridVersion = -1;
     let lastThematicVersion = -1;
+    let lastRecoveryDay = -1;
+    let lastRecoveryGrid = -1;
+    let lastRecoveryMode: ThematicMapMode | null = null;
     let lastThematicMode: ThematicMapMode = initialState.thematicMode;
     let lastShowGridLines = false;
     let lastCameraMode: CameraMode = initialState.cameraMode;
@@ -813,7 +810,8 @@ export const CityViewport: React.FC = () => {
           stage === 'operational' ? 10 : Math.round((b.constructionProgress ?? 100) / 10);
         const condition = b.condition ?? 90;
         const appearanceBand = condition < 15 ? 3 : condition < 35 ? 2 : condition < 48 ? 1 : 0;
-        return `B:${b.id}:${b.type}:${b.level}:${b.rotation}:${stage}:${progressBucket}:${b.powered ? 1 : 0}:${b.watered ? 1 : 0}:${appearanceBand}:${tile.pollution > 36}:${b.conservationState ?? ''}:${(b.floodDamage ?? 0) >= 100}`;
+        const floodDamageBand = (b.floodDamage ?? 0) >= 100 ? 3 : (b.floodDamage ?? 0) >= 60 ? 2 : (b.floodDamage ?? 0) >= 8 ? 1 : 0;
+        return `B:${b.id}:${b.type}:${b.level}:${b.rotation}:${stage}:${progressBucket}:${b.powered ? 1 : 0}:${b.watered ? 1 : 0}:${appearanceBand}:${tile.pollution > 36}:${b.conservationState ?? ''}:${floodDamageBand}`;
       }
       if (tile.conflict) {
         return `C:${tile.conflict.id}:${tile.conflict.severity}`;
@@ -822,24 +820,11 @@ export const CityViewport: React.FC = () => {
     };
 
     const drawFloodSurface = (tiles: TileData[]) => {
-      let floodCount = 0;
       for (let i = 0; i < tiles.length; i++) {
-        const tile = tiles[i];
-        const actual = tile.civic?.depth ?? 0;
-        const target = actual >= 0.15 ? actual : 0;
-        const depth = THREE.MathUtils.lerp(waterAtChange[i], target, waterTransition);
-        displayedWater[i] = depth;
-        if (depth < 0.025) continue;
-        const [wx, wz] = tileToWorld(tile.x, tile.z);
-        floodTransform.position.set(wx, getTilePadElevation(tile) + 0.065 + depth * 0.29, wz);
-        floodTransform.updateMatrix();
-        floodMesh.setMatrixAt(floodCount, floodTransform.matrix);
-        floodColor.copy(_whiteWater).lerp(_deepWater, Math.min(1, depth / 1.35));
-        floodMesh.setColorAt(floodCount++, floodColor);
+        const actual = tiles[i].civic?.depth ?? 0;
+        displayedWater[i] = THREE.MathUtils.lerp(waterAtChange[i], actual >= 0.15 ? actual : 0, waterTransition);
       }
-      floodMesh.count = floodCount;
-      floodMesh.instanceMatrix.needsUpdate = true;
-      if (floodMesh.instanceColor) floodMesh.instanceColor.needsUpdate = true;
+      floodSurface.sync(tiles, displayedWater);
     };
 
     const syncGridVisuals = (tiles: TileData[], thematicMode: ThematicMapMode, showGridLines: boolean) => {
@@ -895,6 +880,7 @@ export const CityViewport: React.FC = () => {
             seed: b.variantSeed ?? tile.x * 37 + tile.z * 97 + b.rotation * 13,
             condition: b.condition,
             conservationState: b.conservationState,
+            floodDamage: b.floodDamage,
             pollution: tile.pollution,
             powered: b.powered,
             watered: b.watered,
@@ -1201,6 +1187,13 @@ export const CityViewport: React.FC = () => {
         lastThematicMode = updated.thematicMode;
         lastShowGridLines = showGridLines;
       }
+      const absoluteDay = (updated.year - 1) * 360 + (updated.month - 1) * 30 + updated.day;
+      if (lastRecoveryDay !== absoluteDay || updated.gridVersion !== lastRecoveryGrid || updated.thematicMode !== lastRecoveryMode) {
+        recoveryMarks.sync(updated.tiles, absoluteDay, updated.thematicMode === 'recovery');
+        lastRecoveryDay = absoluteDay;
+        lastRecoveryGrid = updated.gridVersion;
+        lastRecoveryMode = updated.thematicMode;
+      }
       if (waterTransition < 1) {
         waterTransition = reducedMotion.matches ? 1 : Math.min(1, waterTransition + wallDt / 0.65);
         drawFloodSurface(updated.tiles);
@@ -1224,6 +1217,9 @@ export const CityViewport: React.FC = () => {
         scene.fog.color.copy(scene.background as THREE.Color);
         scene.fog.density = profile.fogDensity * (1 + atmo.nightGlow * 0.25 + weatherIntensity * 0.48);
       }
+
+      floodSurface.time.value = reducedMotion.matches ? 0 : elapsedSec % 512;
+      floodSurface.light.value = 0.38 + atmo.daylight * (0.62 - weatherIntensity * 0.3);
 
       sunLight.intensity = 0.2 + atmo.daylight * (2.1 - weatherIntensity * 0.93);
       sunLight.color.copy(atmo.sun);
@@ -1823,7 +1819,8 @@ export const CityViewport: React.FC = () => {
       envTexture.dispose();
       textures.dispose();
       mats.dispose();
-      floodGeo.dispose(); floodMat.dispose();
+      recoveryMarks.dispose();
+      floodSurface.dispose();
       ringGeo.dispose();
       citizenRingGeo.dispose();
       selectRingMat.dispose();
@@ -1862,6 +1859,15 @@ export const CityViewport: React.FC = () => {
   return (
     <div className="relative w-full h-full">
       <div ref={mountRef} className="w-full h-full cursor-grab active:cursor-grabbing" />
+      {recoveryMode && (
+        <ul aria-label="Legenda de recuperação" className={`pointer-events-none absolute bottom-24 mx-auto flex max-w-[calc(100%-1rem)] flex-wrap justify-center gap-x-3 gap-y-1 rounded-md border border-white/20 bg-[#193139]/95 px-2.5 py-1.5 text-[11px] font-medium text-white sm:bottom-28 ${cabinetOpen ? 'inset-x-2 md:left-[440px] md:right-20' : 'inset-x-2'} w-fit`}>
+          {Object.values(RECOVERY_MAP_LEGEND).map(({ label, color }) => (
+            <li key={label} className="flex items-center gap-1.5">
+              <span aria-hidden className="size-2 rounded-sm" style={{ backgroundColor: color }} />{label}
+            </li>
+          ))}
+        </ul>
+      )}
       {contextLost && (
         <div className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-slate-950/92 text-slate-200 p-6 text-center">
           <p className="font-display text-xl font-semibold text-amber-400">

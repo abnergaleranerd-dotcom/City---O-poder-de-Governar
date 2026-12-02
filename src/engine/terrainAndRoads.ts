@@ -435,7 +435,7 @@ export function createContinuousTerrain(
     showGridLines: boolean,
     overlayContext?: ThematicOverlayContext,
   ) => {
-    const shouldShow = mode !== 'normal' || showGridLines;
+    const shouldShow = mode !== 'recovery' && (mode !== 'normal' || showGridLines);
     gridOverlayInst.visible = shouldShow;
     if (!shouldShow) return;
 

@@ -671,6 +671,7 @@ export type ThematicMapMode =
   | 'buildingConservation'
   | 'flood'
   | 'drainage'
+  | 'recovery'
   | 'territory';
 
 export type InteractionTool =

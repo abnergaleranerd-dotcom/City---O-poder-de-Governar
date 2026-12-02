@@ -105,6 +105,7 @@ export function stepFoodSupply(
   economy: EconomyState,
   previous: FoodSupplyPlan,
   day: number,
+  emergencyBudget = 0,
 ): FoodSupplyPlan {
   if (previous.day >= day) return previous;
   const next = normalizeFoodSupplyPlan({ active: previous.active, day });
@@ -142,7 +143,7 @@ export function stepFoodSupply(
     report.residents = Math.round(sample[i] * scale);
     report.stock = Math.round(weightedStock[i] / Math.max(1, capacities[i]));
     const price = 900 + report.residents * 15;
-    if (next.active && report.residents > 0 && report.blockedShops > 0 && report.stock < 30 && economy.treasury >= price) {
+    if ((next.active || next.spent + price <= emergencyBudget) && report.residents > 0 && report.blockedShops > 0 && report.stock < 30 && economy.treasury >= price) {
       report.emergencyMeals = report.residents;
       economy.treasury -= price;
       economy.civicCostsThisMonth = (economy.civicCostsThisMonth ?? 0) + price;

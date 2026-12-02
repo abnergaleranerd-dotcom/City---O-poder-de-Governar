@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { CIVIL_DEFENSE_DAILY_LIMIT, getCivilDefenseQueue, normalizeCivilDefense, recoveryWorkCost, runCivilDefense } from '../src/simulation/civic/civilDefense';
+import { CIVIL_DEFENSE_DAILY_LIMIT, getRecoveryMapStatus, getCivilDefenseQueue, normalizeCivilDefense, recoveryWorkCost, runCivilDefense } from '../src/simulation/civic/civilDefense';
 import { findHeavyRain, normalizeCivicTile, stepCivicDay } from '../src/simulation/civic/civicEngine';
 import { useGameStore } from '../src/store/useGameStore';
 import type { TileData } from '../src/types/game';
@@ -138,4 +138,84 @@ test('Balanço da ordem fecha em 90 dias e permanece no salvamento', () => {
   assert.equal(state().importSnapshot(save), true);
   state().advanceToNextDay();
   assert.deepEqual(state().civic.rainResponse, report);
+});
+
+test('Projeção compara a mesma chuva e mantém intactos o caixa e os lotes', async () => {
+  const initial = fresh();
+  const storm = findHeavyRain(initial.civic, 1)!;
+  const { compareRainResponses } = await import('../src/simulation/civic/rainProjection');
+  const before = JSON.stringify(initial.exportSnapshot());
+  const { early, late } = await compareRainResponses({
+    tiles: initial.tiles, citizens: initial.citizens, economy: initial.economy,
+    indicators: initial.indicators, civic: initial.civic, day: 1, stormDay: storm.day,
+    budget: 60_000, priority: 'drainage',
+  });
+  assert.equal(early.startedDay, late.startedDay);
+  assert.equal(early.lastDay, late.lastDay);
+  assert.equal(early.initialRisk, late.initialRisk);
+  assert.ok(early.worksStarted > 0);
+  assert.ok(early.budgetSpent <= 60_000 && late.budgetSpent <= 60_000);
+  assert.equal(JSON.stringify(state().exportSnapshot()), before);
+});
+
+test('Limite da operação persiste e a fila respeita a verba restante', () => {
+  fresh();
+  state().authorizeRainResponse('drainage', 60_000);
+  for (let i = 0; i < 6; i++) state().advanceToNextDay();
+  const report = state().civic.rainResponse!;
+  assert.equal(report.priority, 'drainage');
+  assert.equal(report.budget, 60_000);
+  assert.ok(report.budgetSpent > 0 && report.budgetSpent <= report.budget);
+  assert.ok(report.finalRisk! < report.initialRisk!);
+  assert.equal(state().importSnapshot(JSON.parse(JSON.stringify(state().exportSnapshot()))), true);
+  assert.deepEqual(state().civic.rainResponse, report);
+});
+
+test('Vias reabertas, serviços retomados e reparo de moradias deixam marcas distintas', () => {
+  const initial = fresh();
+  const road = initial.tiles.find(t => t.road !== 'none')!;
+  const service = initial.tiles.find(t => t.building?.type === 'escola')!;
+  const house = initial.tiles.find(t => t.building?.type === 'casa_popular')!;
+  const testTiles = [
+    { ...road, terrain: 'grass' as const, civic: normalizeCivicTile({ depth: 0.5 }) },
+    { ...service, terrain: 'grass' as const, civic: normalizeCivicTile({ depth: 0.5 }), building: { ...service.building! } },
+    { ...house, civic: normalizeCivicTile(undefined), building: { ...house.building!, floodDamage: 20 } },
+  ];
+  assert.deepEqual(testTiles.map(tile => getRecoveryMapStatus(tile, 1)), ['blocked', 'serviceClosed', 'home']);
+  stepCivicDay(testTiles, [], { ...initial.economy }, { ...initial.indicators }, initial.civic, 2, 0);
+  assert.deepEqual(testTiles.map(tile => getRecoveryMapStatus(tile, 2)), ['road', 'serviceOpen', 'home']);
+  assert.deepEqual(testTiles.map(tile => getRecoveryMapStatus(tile, 16)), [null, null, 'home']);
+});
+
+test('Bombeamento reabre rua e debita a verba reservada uma vez', () => {
+  const initial = fresh();
+  state().authorizeRainResponse('roads', 60_000);
+  const road = {
+    ...initial.tiles.find(tile => tile.road === 'rua')!,
+    terrain: 'grass' as const,
+    civic: normalizeCivicTile({ depth: 1.05, floodDays: 3 }),
+  };
+  const economy = { ...initial.economy };
+  const { civic } = stepCivicDay([road], [], economy, { ...initial.indicators }, state().civic, 1, 0);
+  assert.ok(road.civic.depth < 0.45);
+  assert.equal(road.civic.roadRecoveryDay, 1);
+  assert.equal(civic.rainResponse?.emergencySpent, 1_200);
+  assert.equal(civic.rainResponse?.budgetSpent, 1_200);
+  assert.equal(initial.economy.treasury - economy.treasury, 1_200);
+});
+
+test('Duas pessoas da mesma família acolhidas contam como uma família atendida', () => {
+  const initial = fresh();
+  state().authorizeRainResponse('shelter', 60_000);
+  const house = initial.tiles.find(tile => tile.building?.type === 'casa_popular')!;
+  const citizens = initial.citizens.slice(0, 2).map(citizen => ({
+    ...citizen, homeTileKey: `${house.x},${house.z}`, householdId: 'mesma-familia', needs: { ...citizen.needs },
+  }));
+  const flooded = {
+    ...house, building: { ...house.building! }, civic: normalizeCivicTile({ depth: 1.5, floodDays: 2, drainage: 85 }),
+  };
+  const { civic } = stepCivicDay([flooded], citizens, { ...initial.economy }, { ...initial.indicators }, state().civic, 1, 75);
+  assert.equal(civic.rainResponse?.sheltered, 2);
+  assert.deepEqual(civic.rainResponse?.assistedFamilyIds, ['mesma-familia']);
+  assert.equal(civic.rainResponse?.budgetSpent, 300);
 });

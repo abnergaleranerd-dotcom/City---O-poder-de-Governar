@@ -20,6 +20,7 @@ import { LeftTabId, useGameStore } from '../store/useGameStore';
 import { SocialObservatoryDrawer } from './SocialObservatoryDrawer';
 
 const THEMATIC_LAYERS: { id: ThematicMapMode; label: string; hint: string }[] = [
+  { id:'recovery',label:'Recuperação da cidade',hint:'Vias, serviços e moradias afetados pelas chuvas' },
   { id:'flood',label:'Inundação',hint:'Azul escuro = maior profundidade' },
   { id:'drainage',label:'Drenagem urbana',hint:'Verde = rede instalada; vermelho = sem rede' },
   { id:'territory',label:'Influência criminal',hint:'Verde = menor influência; vermelho = maior influência' },

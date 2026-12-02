@@ -7,6 +7,7 @@ import { OCCUPATION_SHELTERS } from '../simulation/urban/livingCity';
 
 export interface BuildingVisualContext {
   seed?: number;
+  floodDamage?: number;
   condition?: number; // 0..100
   conservationState?: BuildingConservationState;
   pollution?: number; // 0..100
@@ -716,7 +717,8 @@ export function buildProceduralBuildingMesh(
   const cond = ctx?.condition ?? 90;
   const conservationState = ctx?.conservationState;
   const pollution = ctx?.pollution ?? 5;
-  const operational = (ctx?.powered ?? true) && (ctx?.watered ?? true);
+  const floodDamage = ctx?.floodDamage ?? 0;
+  const operational = floodDamage < 60 && (ctx?.powered ?? true) && (ctx?.watered ?? true);
   const isPrecarious = cond < 35 || conservationState === 'precario' || conservationState === 'abandonado';
   const isAbandoned = cond < 15 || conservationState === 'abandonado' || ctx?.constructionStage === 'abandoned';
   const degraded = cond < 48 || pollution > 36 || conservationState === 'desgastado' || isPrecarious;
@@ -838,10 +840,13 @@ export function buildProceduralBuildingMesh(
       addPart(g, _bevelBox1, mats.brickMat, 0.30, top + 0.135, -0.22, 0.108, 0.29, 0.10);
       addPart(g, _bevelBox1, mats.concreteMat, 0.30, top + 0.28, -0.22, 0.14, 0.038, 0.13);
 
+      const porchAccent = hipped ? mats.woodMat : shutter;
       const canopy = addPart(g, _bevelBox1, roofMat, -0.06, 0.49, 0.46, 0.91, 0.065, 0.29);
       canopy.rotation.x = 0.13;
+      addPart(g, _bevelBox1, porchAccent, -0.06, 0.447, 0.575, 0.88, 0.034, 0.029);
+      addPart(g, _bevelBox1, mats.concreteMat, -0.025, 0.067, 0.50, 0.87, 0.055, 0.31);
       for (const x of [-0.43, 0.38]) {
-        addPart(g, _cyl1, mats.woodMat, x, 0.27, 0.55, 0.024, 0.37, 0.024);
+        addPart(g, _cyl1, porchAccent, x, 0.27, 0.55, 0.031, 0.37, 0.031);
       }
       addPart(g, _arch1, mats.concreteMat, 0, 0.265, 0.402, 0.243, 0.37, 0.037);
       addPart(g, _arch1, mats.woodMat, 0, 0.26, 0.422, 0.183, 0.338, 0.026);
@@ -855,6 +860,14 @@ export function buildProceduralBuildingMesh(
       for (const side of [-1, 1]) {
         const wing = addFacadeSide(g, side * 0.54, -0.08, side * Math.PI / 2);
         addWindowWithTrim(wing, mats, winMat, -0.08, 0.32, 0, 0.20, 0.19, shutter);
+      }
+      if (floodDamage >= 8) {
+        addPart(g, _bevelBox1, mats.weatheredConcreteMat, 0, 0.138, -0.08, 1.09, 0.112, 0.949);
+      }
+      if (floodDamage >= 60) {
+        for (const x of [-0.325, 0.327]) {
+          for (const y of [0.28, 0.34]) addPart(g, _box1, mats.woodMat, x, y, 0.438, 0.196, 0.041, 0.02);
+        }
       }
       const rear = addFacadeSide(g, 0, -0.55, Math.PI);
       addWindowWithTrim(rear, mats, winMat, 0.14, 0.33, 0, 0.24, 0.16);
@@ -879,6 +892,9 @@ export function buildProceduralBuildingMesh(
       addPart(g, _arch1, mats.woodMat, 0, 0.266, 0.53, 0.194, 0.335, 0.026);
       addWindowWithTrim(g, mats, winMat, -0.38, 0.295, 0.50, 0.22, 0.21, undefined, true);
 
+      if (floodDamage >= 8) {
+        addPart(g, _bevelBox1, mats.weatheredConcreteMat, -0.14, 0.188, -0.04, 1.095, 0.141, 1.078);
+      }
       // Stepped garage wing and timber sun screen.
       addPart(g, _bevelBox1, mats.brickMat, 0.48, 0.30, 0.04, 0.40, 0.44, 0.86);
       addPart(g, _bevelBox1, mats.darkConcreteMat, 0.48, 0.258, 0.479, 0.326, 0.33, 0.035);
