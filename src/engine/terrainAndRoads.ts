@@ -10,7 +10,7 @@ import {
   CitizenAgent,
 } from '../types/game';
 import { WORLD_SCALE } from '../simulation/worldScale';
-import { resolveBusShelterSide } from '../simulation/navigation/obstacleSystem';
+import { BUS_SHELTER_OFFSET_TILE, resolveBusShelterSide } from '../simulation/navigation/obstacleSystem';
 import { ProceduralTextureSet } from './proceduralTextures';
 import { BuildingMaterialLibrary } from './buildingModels';
 
@@ -849,7 +849,7 @@ export function buildConnectedRoadNetwork(
           busStopCoords.push({
             wx: wx + side * (roadW / 2 + busGap),
             wy: baseY + 0.05,
-            wz,
+            wz: wz + BUS_SHELTER_OFFSET_TILE * TILE_WORLD_SIZE,
             rotY: side === -1 ? Math.PI / 2 : -Math.PI / 2,
           });
         }
@@ -878,7 +878,7 @@ export function buildConnectedRoadNetwork(
         const side = resolveBusShelterSide(tiles, tile, 'EW');
         if (side !== 0) {
           busStopCoords.push({
-            wx,
+            wx: wx + BUS_SHELTER_OFFSET_TILE * TILE_WORLD_SIZE,
             wy: baseY + 0.05,
             wz: wz + side * (roadW / 2 + busGap),
             rotY: side === 1 ? Math.PI : 0,

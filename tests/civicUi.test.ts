@@ -23,9 +23,11 @@ test('Nova cidade e salvamento abrem no Gabinete com a ordem de preparação', (
   const snapshot = useGameStore.getState().exportSnapshot();
   assert.equal(useGameStore.getState().activeLeftTab, 'cabinet');
   const cabinet = renderToStaticMarkup(React.createElement(LeftDock));
-  for (const label of ['Gabinete do Prefeito', 'Antes das Chuvas', 'Chuva forte prevista', 'Preparar a cidade para as chuvas', 'Autorizar contratação de drenagem']) {
+  for (const label of ['Gabinete do Prefeito', 'Primeiro desafio do mandato', 'Antes das Chuvas', 'Chuva forte prevista', 'Preparar a cidade para as chuvas', 'Autorizar contratação de drenagem']) {
     assert.ok(cabinet.includes(label), label);
   }
+  useGameStore.getState().authorizeRainResponse();
+  assert.equal(useGameStore.getState().tutorialProgress.adminDecisionMade, true);
   useGameStore.getState().setActiveLeftTab('planning');
   assert.equal(useGameStore.getState().importSnapshot(snapshot), true);
   assert.equal(useGameStore.getState().activeLeftTab, 'cabinet');

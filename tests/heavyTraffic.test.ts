@@ -6,6 +6,21 @@ import { getVehicleObb, testObbOverlap, vehicleTouchesSolid } from '../src/simul
 import { createInitialTiles } from '../src/simulation/cityGenerator';
 import { createDefaultTimeConfig } from '../src/simulation/core/simulationClock';
 import { createInitialTrafficState, stepTrafficEngine } from '../src/simulation/traffic/trafficEngine';
+import { computeBuildingAccess } from '../src/simulation/navigation/obstacleSystem';
+
+test('As entradas dos imóveis com acesso viário ligam-se à calçada sem cortar cercas', () => {
+  const tiles = createInitialTiles();
+  const cache = new UrbanNavigationCache();
+  cache.ensureFresh(tiles, 1);
+  const graph = cache.pedestrianGraph;
+  const hub = graph.tileNodes.get('11,11')?.find(id => graph.nodes.get(id)!.edges.length > 0);
+  assert.ok(hub);
+  for (const tile of tiles) {
+    if (!tile.building || !computeBuildingAccess(tiles, tile).adjacentRoadTile) continue;
+    const entrance = graph.buildingEntranceNode.get(tile.building.id)!;
+    assert.ok(cache.getPedestrianPath(hub, entrance).found, tile.building.id);
+  }
+});
 
 for (const spawnCursor of [1, 47]) {
   test(`Ônibus e caminhões circulam sem colisões em tráfego intenso (sequência ${spawnCursor})`, () => {

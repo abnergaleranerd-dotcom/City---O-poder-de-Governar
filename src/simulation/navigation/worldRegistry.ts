@@ -14,6 +14,7 @@ import {
   isBuildingSolidObstacle,
   isWaterObstacle,
   resolveBusShelterSide,
+  BUS_SHELTER_OFFSET_TILE,
   tileAt,
   tileKey,
 } from './obstacleSystem';
@@ -459,7 +460,7 @@ export function buildUrbanWorldRegistry(tiles: TileData[]): UrbanWorldRegistry {
           const side = resolveBusShelterSide(tiles, tile, 'NS');
           if (side !== 0) {
             const bx = tile.x + side * busDistTile;
-            const bz = tile.z;
+            const bz = tile.z + BUS_SHELTER_OFFSET_TILE;
             const waitOffset = side === -1 ? 1 : -1;
             addObjectToBuckets(registry, {
               id: `busstop_${tile.x}_${tile.z}`,
@@ -513,7 +514,7 @@ export function buildUrbanWorldRegistry(tiles: TileData[]): UrbanWorldRegistry {
         if (isAve && ((tile.x + tile.z * 3) % 5 === 0 || tile.busStop)) {
           const side = resolveBusShelterSide(tiles, tile, 'EW');
           if (side !== 0) {
-            const bx = tile.x;
+            const bx = tile.x + BUS_SHELTER_OFFSET_TILE;
             const bz = tile.z + side * busDistTile;
             const waitOffset = side === 1 ? -1 : 1;
             addObjectToBuckets(registry, {

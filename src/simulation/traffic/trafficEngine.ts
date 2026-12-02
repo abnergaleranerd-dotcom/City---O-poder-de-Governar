@@ -319,7 +319,9 @@ export function stepTrafficEngine(
     // Yield in the actual lane, using the same offset and dimensions as
     // rendering and vehicle collisions.
     const pedestrianRadius = WORLD_SCALE.pedestrianBodyRadiusTile;
-    const forwardBody = getVehiclePedestrianProbe(v);
+    const nextWp = v.path[v.pathIndex + 1];
+    const headingChanges = nextWp && Math.abs(dirX * (nextWp.z - wp.z) - dirZ * (nextWp.x - wp.x)) > 0.035;
+    const forwardBody = getVehiclePedestrianProbe(v, headingChanges ? distToWp : undefined);
     const mustYieldPed = citizens.some(ped => !ped.insideBuildingId &&
       Math.abs(ped.x - forwardBody.x) < 1.15 && Math.abs(ped.z - forwardBody.z) < 1.15 &&
       testObbVsCircle(forwardBody, ped.x, ped.z, pedestrianRadius).overlap);
@@ -337,7 +339,6 @@ export function stepTrafficEngine(
     const roadCondition = tileAt(tiles, Math.round(v.x), Math.round(v.z));
     const roadLimit = (nextNode?.speedLimit ?? WORLD_SCALE.vehicleSpeedsTile.ruaLimit) * pavementSpeedFactor(roadCondition);
     let cornerFactor = 1.0;
-    const nextWp = v.path[v.pathIndex + 1];
     if (nextWp && distToWp < 0.62) {
       const ndx = nextWp.x - wp.x;
       const ndz = nextWp.z - wp.z;
@@ -381,7 +382,8 @@ export function stepTrafficEngine(
       vehicleTouchesSolid(intermediateBody, navCache.worldRegistry);
     const pedestrianAtCandidate = citizens.some(ped => !ped.insideBuildingId &&
       Math.abs(ped.x - candidateBody.x) < 0.8 && Math.abs(ped.z - candidateBody.z) < 0.8 &&
-      testObbVsCircle(candidateBody, ped.x, ped.z, pedestrianRadius).overlap);
+      (testObbVsCircle(candidateBody, ped.x, ped.z, pedestrianRadius).overlap ||
+        testObbVsCircle(intermediateBody, ped.x, ped.z, pedestrianRadius).overlap));
     const currentlyOverlapping = wouldVehicleOverlapAny(v, state.vehicles, 0.0, 0.0);
     const candOverlapping = wouldVehicleOverlapAny(
       candidate,

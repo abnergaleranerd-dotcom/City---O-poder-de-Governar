@@ -2,6 +2,7 @@ import { GameTimeConfig, SpeedValue, TimePreset } from '../../types/game';
 
 export const FIXED_SIM_DT = 1 / 20; // 20 Hz deterministic simulation step
 export const MAX_FRAME_DT = 0.15; // Clamp large pauses/tab-switches
+const MAX_CALENDAR_FRAME_DT = 0.5;
 
 export const TIME_PRESET_SECONDS: Record<TimePreset, number> = {
   relaxed: 300, // 5 min per game day
@@ -38,6 +39,7 @@ export interface ClockStepResult {
   fixedDt: number;
   physicalScale: number;
   calendarHoursDelta: number;
+  calendarSimSeconds: number;
   physicalDt: number;
   alpha: number;
 }
@@ -48,9 +50,11 @@ export interface ClockStepResult {
  */
 export class SimulationClock {
   private accumulator = 0;
+  private pendingCalendarSeconds = 0;
 
   public reset(): void {
     this.accumulator = 0;
+    this.pendingCalendarSeconds = 0;
   }
 
   public computePhysicalScale(speed: SpeedValue): number {
@@ -60,13 +64,14 @@ export class SimulationClock {
     return 1.0;
   }
 
-  public step(rawDtSeconds: number, speed: SpeedValue, config: GameTimeConfig): ClockStepResult {
+  public step(rawDtSeconds: number, speed: SpeedValue, config: GameTimeConfig, elapsedCalendarSeconds?: number): ClockStepResult {
     if (speed <= 0 || rawDtSeconds <= 0) {
       return {
         fixedSteps: 0,
         fixedDt: FIXED_SIM_DT,
         physicalScale: 0,
         calendarHoursDelta: 0,
+        calendarSimSeconds: 0,
         physicalDt: 0,
         alpha: 0,
       };
@@ -74,6 +79,9 @@ export class SimulationClock {
 
     const clampedDt = Math.min(MAX_FRAME_DT, Math.max(0, rawDtSeconds));
     this.accumulator = Math.min(this.accumulator + clampedDt, FIXED_SIM_DT * 6);
+    if (elapsedCalendarSeconds !== undefined && Number.isFinite(elapsedCalendarSeconds)) {
+      this.pendingCalendarSeconds += Math.min(MAX_CALENDAR_FRAME_DT, Math.max(0, elapsedCalendarSeconds)) * speed;
+    }
 
     let fixedSteps = 0;
     while (this.accumulator >= FIXED_SIM_DT) {
@@ -83,7 +91,11 @@ export class SimulationClock {
 
     const totalSimDt = fixedSteps * FIXED_SIM_DT;
     const safeSecondsPerDay = Math.min(300, Math.max(60, config.secondsPerDay || 180));
-    const calendarHoursDelta = ((totalSimDt * speed) / safeSecondsPerDay) * 24;
+    const calendarSimSeconds = elapsedCalendarSeconds === undefined
+      ? totalSimDt * speed
+      : fixedSteps > 0 ? this.pendingCalendarSeconds : 0;
+    if (fixedSteps > 0) this.pendingCalendarSeconds = 0;
+    const calendarHoursDelta = (calendarSimSeconds / safeSecondsPerDay) * 24;
     const physicalScale = this.computePhysicalScale(speed);
     const physicalDt = totalSimDt * physicalScale;
     const alpha = this.accumulator / FIXED_SIM_DT;
@@ -93,6 +105,7 @@ export class SimulationClock {
       fixedDt: FIXED_SIM_DT,
       physicalScale,
       calendarHoursDelta,
+      calendarSimSeconds,
       physicalDt,
       alpha,
     };

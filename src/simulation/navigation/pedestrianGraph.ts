@@ -365,6 +365,26 @@ export function buildPedestrianGraph(
       for (const c of corners) {
         connectNodes(graph, entId, c, 1.0, false, tiles, registry, tile.building.id);
       }
+      // A diagonal from the door can hit the front wall beside the gate.
+      // Walk straight out to the sidewalk before turning toward a corner.
+      if (graph.nodes.get(entId)!.edges.length === 0) {
+        const gateId = `gate:${tile.building.id}`;
+        addNode(graph, {
+          id: gateId,
+          x: access.sidewalkPoint.x,
+          z: access.sidewalkPoint.z,
+          tileX: rx,
+          tileZ: rz,
+          kind: 'sidewalk',
+          edges: [],
+        });
+        for (const corner of corners) {
+          connectNodes(graph, gateId, corner, 1.0, false, tiles, registry);
+        }
+        if (graph.nodes.get(gateId)!.edges.length > 0) {
+          connectNodes(graph, entId, gateId, 1.0, false, tiles, registry, tile.building.id);
+        }
+      }
     }
 
     // For parks/plazas, connect entrance to internal plaza walkway nodes

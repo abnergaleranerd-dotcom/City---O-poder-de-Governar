@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { CloudRain, MapPin } from 'lucide-react';
+import { ArrowRight, CloudRain, MapPin } from 'lucide-react';
 import { useGameStore } from '../store/useGameStore';
 import { civicSummary, findHeavyRain, POLICY_COSTS } from '../simulation/civic/civicEngine';
 import {
@@ -118,16 +118,20 @@ function CityServicesPanel() {
 }
 
 export function MayorCabinet() {
+  const cityName = useGameStore(s => s.cityName);
   const civic = useGameStore(s => s.civic);
   const tiles = useGameStore(s => s.tiles);
   const population = useGameStore(s => s.indicators.population);
   const treasury = useGameStore(s => s.economy.treasury);
   const day = useGameStore(s => (s.year - 1) * 360 + (s.month - 1) * 30 + s.day);
   const ended = useGameStore(s => Boolean(s.endGameReport));
+  const hasPendingDecision = useGameStore(s => Boolean(s.activeEvent));
   const paused = useGameStore(s => s.speed === 0);
   const authorize = useGameStore(s => s.authorizeRainResponse);
+  const advanceDay = useGameStore(s => s.advanceToNextDay);
   const setDefenseActive = useGameStore(s => s.setCivilDefenseActive);
   const setThematicMode = useGameStore(s => s.setThematicMode);
+  const setActiveLeftTab = useGameStore(s => s.setActiveLeftTab);
   const sendCameraCommand = useGameStore(s => s.sendCameraCommand);
 
   const response = civic.rainResponse;
@@ -146,37 +150,65 @@ export function MayorCabinet() {
     (tile.civic?.depth ?? 0) > (deepest?.civic?.depth ?? 0) ? tile : deepest,
   undefined), [tiles]) ?? jobs[0]?.tile;
   const daysToRain = downpour ? downpour.day - day : -1;
-  const headline = summary.flooded > 0 ? 'Alagamentos em andamento'
-    : daysToRain === 0 ? 'Chuva forte prevista para hoje'
-      : daysToRain > 0 ? `Chuva forte prevista em ${daysToRain} ${daysToRain === 1 ? 'dia' : 'dias'}`
-        : 'Preparação para as próximas chuvas';
+  const previousWater = civic.history.at(-2)?.urbanWater;
+  const receding = previousWater !== undefined &&
+    summary.urbanWater < previousWater - Math.max(0.1, previousWater * 0.03);
+  const wasFlooded = civic.history.some(report => (report.urbanFlooded ?? report.flooded) > 0);
+  const brief = completed
+    ? { title: 'Prestação de contas', message: 'Passaram-se 90 dias desde a primeira ordem. Confira os serviços iniciados, o gasto e as famílias que ainda precisam de ajuda.' }
+    : summary.urbanFlooded > 0
+      ? receding
+        ? { title: 'A água está baixando', message: 'Obras pode voltar aos pontos que secaram. A Defesa Civil acompanha as vias que ainda estão bloqueadas.' }
+        : { title: 'Alagamentos em andamento', message: 'Acompanhe as vias bloqueadas, o abrigo e os imóveis que precisam de vistoria.' }
+      : wasFlooded
+        ? { title: 'A água recuou', message: 'Já dá para circular pelas ruas. Imóveis danificados ainda podem precisar de reparo e as famílias desalojadas seguem em acompanhamento.' }
+        : preparing
+          ? { title: 'Equipes em campo', message: 'A ordem foi registrada. Acompanhe a limpeza dos bueiros e as obras de drenagem antes da chuva.' }
+          : { title: 'Primeiro desafio do mandato', message: `A Defesa Civil de ${cityName} entregou o boletim de verão. Você pode mobilizar as equipes antes que a chuva interrompa as ruas e os serviços.` };
+  const forecastText = daysToRain === 0 ? 'Chuva forte prevista para hoje'
+    : daysToRain > 0 ? `Chuva forte prevista em ${daysToRain} ${daysToRain === 1 ? 'dia' : 'dias'}`
+      : null;
 
   function showRiskArea() {
     if (!focus) return;
-    setThematicMode(summary.flooded ? 'flood' : 'drainage');
+    setThematicMode(summary.urbanFlooded ? 'flood' : 'drainage');
     sendCameraCommand({ type: 'focus_tile', x: focus.x, z: focus.z });
+    if (window.matchMedia('(max-width: 639px)').matches) setActiveLeftTab(null);
   }
 
   return (
     <section aria-label="Antes das Chuvas" className="space-y-3">
-      <div className="rounded-lg bg-[#2D4D42] p-3.5 text-[#F8F5E9]">
+      <div className="rounded-lg border border-[#426057] bg-linear-to-br from-[#29493F] to-[#182F30] p-3.5 text-[#F8F5E9]">
         <p className="flex items-center gap-1.5 font-semibold text-[#CDE4D3]"><CloudRain size={16} aria-hidden /> Antes das Chuvas</p>
-        <h3 className="mt-2 font-display text-lg font-semibold leading-tight">{headline}</h3>
-        <p className="mt-1 text-[#DDE8DF]">
-          {downpour ? `${downpour.millimeters} mm previstos no próximo dia de chuva forte.` : 'Acompanhe a previsão e as frentes de trabalho do município.'}
-        </p>
-        {!completed && (
-          <button type="button" onClick={preparing ? () => setDefenseActive(false) : authorize} disabled={ended}
-            className="mt-3 w-full rounded-md bg-[#F8F5E9] px-3 py-2.5 text-left font-semibold text-[#234237] hover:bg-white disabled:opacity-60">
-            {preparing ? 'Suspender novos serviços' : response ? 'Retomar preparação' : 'Preparar a cidade para as chuvas'}
+        <h3 className="mt-2 font-display text-xl font-semibold leading-tight">{brief.title}</h3>
+        <p className="mt-1.5 leading-relaxed text-[#DDE8DF]">{brief.message}</p>
+        {forecastText && <p className="mt-2.5 border-t border-[#739589]/45 pt-2 font-semibold text-[#EAD2A4]">
+          {forecastText} · {downpour?.millimeters} mm
+        </p>}
+        {!completed && !preparing && (
+          <button type="button" onClick={authorize} disabled={ended || hasPendingDecision}
+            className="mt-3 w-full rounded-md bg-[#F8F5E9] px-3 py-2.5 text-left font-semibold text-[#234237] hover:bg-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#EAD2A4] disabled:opacity-60">
+            {response ? 'Retomar preparação' : 'Preparar a cidade para as chuvas'}
           </button>
         )}
-        {preparing && paused && <p className="mt-2 text-[#DDE8DF]">Ordem registrada. As equipes começam quando o calendário avançar.</p>}
+        {preparing && <div className="mt-3 space-y-2">
+          <button type="button" onClick={advanceDay} disabled={ended || hasPendingDecision}
+            className="flex w-full items-center justify-between rounded-md bg-[#F8F5E9] px-3 py-2.5 text-left font-semibold text-[#234237] hover:bg-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#EAD2A4] disabled:opacity-60">
+            Ver o próximo dia <ArrowRight size={15} aria-hidden />
+          </button>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[#DDE8DF]">
+            {paused && <span>Calendário pausado</span>}
+            <button type="button" onClick={() => setDefenseActive(false)} disabled={ended} className="underline underline-offset-2 hover:text-white">
+              Suspender novos serviços
+            </button>
+          </div>
+        </div>}
       </div>
 
       <section aria-label="Situação da cidade" className={card}>
         <dl className="grid grid-cols-2 gap-x-2 gap-y-3">
-          <div><dt>Lotes alagados</dt><dd className="text-base font-semibold">{summary.flooded}</dd></div>
+          <div><dt>Pontos urbanos alagados</dt><dd className="text-base font-semibold">{summary.urbanFlooded}</dd></div>
+          <div><dt>Vias bloqueadas pela água</dt><dd className="text-base font-semibold">{summary.blockedRoads}</dd></div>
           <div><dt>Moradias destruídas</dt><dd className="text-base font-semibold">{summary.destroyed}</dd></div>
           <div><dt>Desalojados estimados</dt><dd className="text-base font-semibold">{summary.displaced}</dd></div>
           <div><dt>Caixa municipal</dt><dd className="text-base font-semibold">{money.format(treasury)}</dd></div>

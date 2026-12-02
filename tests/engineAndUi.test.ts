@@ -13,6 +13,7 @@ import {
 import { createInitialTiles } from '../src/simulation/cityGenerator';
 import { GRID_SIZE, TILE_WORLD_SIZE } from '../src/types/game';
 import { useGameStore } from '../src/store/useGameStore';
+import { createDefaultTimeConfig, SimulationClock } from '../src/simulation/core/simulationClock';
 
 test('Perfis gráficos respeitam limites de hardware e fallback de software WebGL', () => {
   const caps = detectGraphicsCapabilities();
@@ -34,6 +35,19 @@ test('Perfis gráficos respeitam limites de hardware e fallback de software WebG
   assert.equal(softwareUltra.enablePostProcessing, false);
   assert.equal(softwareUltra.shadowsEnabled, false);
   assert.equal(softwareUltra.enableWindSway, false);
+  assert.ok(getQualityProfile('low', true).pixelRatioCap < softwareUltra.pixelRatioCap);
+});
+
+test('Queda de quadros desacopla a passagem do calendário da distância dos agentes', () => {
+  const clock = new SimulationClock();
+  const config = createDefaultTimeConfig();
+  const slowFrame = clock.step(0.1, 1, config, 0.27);
+  assert.equal(slowFrame.calendarSimSeconds, 0.27);
+  assert.equal(slowFrame.physicalDt, 0.1);
+  const afterSuspension = clock.step(0.1, 1, config, 30);
+  assert.equal(afterSuspension.calendarSimSeconds, 0.5);
+  assert.equal(afterSuspension.physicalDt, 0.1);
+  assert.equal(clock.step(0.1, 0, config, 0.27).calendarSimSeconds, 0);
 });
 
 test('Terreno contínuo e conversões de coordenadas mantêm consistência e alinhamento', () => {

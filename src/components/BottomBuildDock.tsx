@@ -43,6 +43,7 @@ export const BottomBuildDock: React.FC = () => {
   const [category, setCategory] = useState<BuildingCategory>('residential');
 
   const zenMode = useGameStore((s) => s.zenMode);
+  const drawerOpen = useGameStore((s) => s.activeLeftTab !== null);
   const activeTool = useGameStore((s) => s.activeTool);
   const selectedBuildType = useGameStore((s) => s.selectedBuildType);
   const hoveredTileCoords = useGameStore((s) => s.hoveredTileCoords);
@@ -119,7 +120,7 @@ export const BottomBuildDock: React.FC = () => {
       : null;
 
   return (
-    <div className="fixed bottom-11 left-1/2 -translate-x-1/2 z-20 max-w-[min(92vw,860px)] w-auto pointer-events-none flex flex-col items-center gap-2">
+    <div className={`fixed bottom-11 left-1/2 -translate-x-1/2 z-20 max-w-[min(92vw,860px)] w-auto pointer-events-none flex flex-col items-center gap-2 ${drawerOpen && activeTool === 'select' ? 'max-sm:hidden' : ''}`}>
       {/* Contextual Floating Placement Preview Card */}
       {placementEval && (
         <div

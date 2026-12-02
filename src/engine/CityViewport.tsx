@@ -58,6 +58,10 @@ const _vec3 = new THREE.Vector3();
 const _vec3B = new THREE.Vector3();
 const _sunDir = new THREE.Vector3(0.4, 0.75, 0.3);
 const _skyColor = new THREE.Color();
+const _sunColor = new THREE.Color();
+const _stormSky = new THREE.Color(0x697d90);
+const _whiteWater = new THREE.Color(0x75b9cc);
+const _deepWater = new THREE.Color(0x20566e);
 
 // 6-phase realistic Brazilian sky & sun palette
 const _skyMadrugada = new THREE.Color(0x091326);
@@ -86,7 +90,7 @@ function sampleSixPhaseAtmosphere(hourOfDay: number): {
   // Determine 6 phases:
   // 0..5 Madrugada | 5..7 Amanhecer | 7..11 Manhã | 11..15 Meio-dia | 15..18.5 Entardecer | 18.5..21 Anoitecer | 21..24 Madrugada
   const sky = _skyColor;
-  const sun = new THREE.Color();
+  const sun = _sunColor;
   let daylight = 1;
   let sunsetFactor = 0;
 
@@ -386,13 +390,20 @@ export const CityViewport: React.FC = () => {
       });
     }
 
-    const floodGeo = new THREE.BoxGeometry(TILE_WORLD_SIZE*0.98,1,TILE_WORLD_SIZE*0.98);
-    const floodMat = new THREE.MeshStandardMaterial({color:0x2b7fa4,transparent:true,opacity:0.62,roughness:0.18});
-    const floodMesh = new THREE.InstancedMesh(floodGeo,floodMat,GRID_SIZE*GRID_SIZE);
+    const floodGeo = new THREE.PlaneGeometry(TILE_WORLD_SIZE, TILE_WORLD_SIZE);
+    floodGeo.rotateX(-Math.PI / 2);
+    const floodMat = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.66, depthWrite: false });
+    const floodMesh = new THREE.InstancedMesh(floodGeo, floodMat, GRID_SIZE * GRID_SIZE);
     floodMesh.count = 0;
     floodMesh.frustumCulled = false;
+    floodMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     scene.add(floodMesh);
     const floodTransform = new THREE.Object3D();
+    const floodColor = new THREE.Color();
+    const displayedWater = new Float32Array(GRID_SIZE * GRID_SIZE);
+    const waterAtChange = new Float32Array(displayedWater.length);
+    let waterTransition = 1;
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
     const buildingsGroup = new THREE.Group();
     scene.add(buildingsGroup);
 
@@ -810,20 +821,29 @@ export const CityViewport: React.FC = () => {
       return '';
     };
 
-    const syncGridVisuals = (tiles: TileData[], thematicMode: ThematicMapMode, showGridLines: boolean) => {
-      cityDetails.syncStreets(tiles);
+    const drawFloodSurface = (tiles: TileData[]) => {
       let floodCount = 0;
-      for (const tile of tiles) {
-        const depth = tile.civic?.depth ?? 0;
-        if (depth < 0.15) continue;
-        const [wx,wz] = tileToWorld(tile.x,tile.z);
-        floodTransform.position.set(wx,getTilePadElevation(tile)+depth*0.25,wz);
-        floodTransform.scale.set(1,depth*0.5,1);
+      for (let i = 0; i < tiles.length; i++) {
+        const tile = tiles[i];
+        const actual = tile.civic?.depth ?? 0;
+        const target = actual >= 0.15 ? actual : 0;
+        const depth = THREE.MathUtils.lerp(waterAtChange[i], target, waterTransition);
+        displayedWater[i] = depth;
+        if (depth < 0.025) continue;
+        const [wx, wz] = tileToWorld(tile.x, tile.z);
+        floodTransform.position.set(wx, getTilePadElevation(tile) + 0.065 + depth * 0.29, wz);
         floodTransform.updateMatrix();
-        floodMesh.setMatrixAt(floodCount++,floodTransform.matrix);
+        floodMesh.setMatrixAt(floodCount, floodTransform.matrix);
+        floodColor.copy(_whiteWater).lerp(_deepWater, Math.min(1, depth / 1.35));
+        floodMesh.setColorAt(floodCount++, floodColor);
       }
       floodMesh.count = floodCount;
       floodMesh.instanceMatrix.needsUpdate = true;
+      if (floodMesh.instanceColor) floodMesh.instanceColor.needsUpdate = true;
+    };
+
+    const syncGridVisuals = (tiles: TileData[], thematicMode: ThematicMapMode, showGridLines: boolean) => {
+      cityDetails.syncStreets(tiles);
       const latestEconomy = useGameStore.getState().economy;
       const infraSig = computeInfraTopoSignature(tiles, latestEconomy.budgetTransit);
 
@@ -1092,17 +1112,18 @@ export const CityViewport: React.FC = () => {
     window.addEventListener('resize', onResize);
 
     // 9. Main 4D Game & Render Loop
-    const clock = new THREE.Clock();
     let elapsedSec = 0;
     let fpsAccumulator = 0;
     let fpsFrames = 0;
+    let lastFrameTime = performance.now();
+    let weatherIntensity = 0;
 
     const afterDraw = (cb: () => void) => {
       if (disposed || isContextLost) return;
       const gl = renderer.getContext() as WebGL2RenderingContext | null;
       if (!gl || gl.isContextLost()) return;
       if (typeof gl.fenceSync !== 'function') {
-        timeoutId = window.setTimeout(cb, 75);
+        rafId = requestAnimationFrame(cb);
         return;
       }
       const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
@@ -1129,7 +1150,7 @@ export const CityViewport: React.FC = () => {
               // Ignore sync cleanup on lost context
             }
           }
-          timeoutId = window.setTimeout(cb, 75);
+          rafId = requestAnimationFrame(cb);
         }
       };
       timeoutId = window.setTimeout(poll, 5);
@@ -1143,12 +1164,15 @@ export const CityViewport: React.FC = () => {
         return;
       }
 
-      const dt = Math.min(0.1, clock.getDelta());
+      const now = performance.now();
+      const wallDt = (now - lastFrameTime) / 1000;
+      lastFrameTime = now;
+      const dt = Math.min(0.1, wallDt);
       elapsedSec += dt;
       const state = useGameStore.getState();
 
-      // Advance simulation
-      state.advanceSimulation(dt);
+      // Keep physical steps bounded while the calendar follows wall time.
+      if (!document.hidden) state.advanceSimulation(dt, wallDt);
       const updated = useGameStore.getState();
 
       const showGridLines =
@@ -1156,7 +1180,10 @@ export const CityViewport: React.FC = () => {
 
       // Sync grid, continuous terrain, connected roads, vegetation & buildings when changed
       if (updated.gridVersion !== lastGridVersion) {
+        waterAtChange.set(displayedWater);
+        waterTransition = lastGridVersion < 0 || reducedMotion.matches ? 1 : 0;
         syncGridVisuals(updated.tiles, updated.thematicMode, showGridLines);
+        drawFloodSurface(updated.tiles);
         lastGridVersion = updated.gridVersion;
         lastThematicVersion = updated.thematicVersion;
         lastThematicMode = updated.thematicMode;
@@ -1174,6 +1201,10 @@ export const CityViewport: React.FC = () => {
         lastThematicMode = updated.thematicMode;
         lastShowGridLines = showGridLines;
       }
+      if (waterTransition < 1) {
+        waterTransition = reducedMotion.matches ? 1 : Math.min(1, waterTransition + wallDt / 0.65);
+        drawFloodSurface(updated.tiles);
+      }
 
       // 6-Phase Day/Night Atmosphere & Dynamic Sun
       const h = updated.hourOfDay;
@@ -1185,13 +1216,16 @@ export const CityViewport: React.FC = () => {
       _sunDir.set(sunX, Math.max(-6, sunY), sunZ).normalize();
 
       const atmo = sampleSixPhaseAtmosphere(h);
-      (scene.background as THREE.Color).copy(atmo.sky);
+      const wetTarget = Math.min(1, updated.civic.rain / 95);
+      weatherIntensity = reducedMotion.matches ? wetTarget
+        : THREE.MathUtils.lerp(weatherIntensity, wetTarget, Math.min(1, dt * 3));
+      (scene.background as THREE.Color).copy(atmo.sky).lerp(_stormSky, weatherIntensity * atmo.daylight * 0.7);
       if (scene.fog instanceof THREE.FogExp2) {
-        scene.fog.color.copy(atmo.sky);
-        scene.fog.density = profile.fogDensity * (1 + atmo.nightGlow * 0.25);
+        scene.fog.color.copy(scene.background as THREE.Color);
+        scene.fog.density = profile.fogDensity * (1 + atmo.nightGlow * 0.25 + weatherIntensity * 0.48);
       }
 
-      sunLight.intensity = 0.2 + atmo.daylight * 2.1;
+      sunLight.intensity = 0.2 + atmo.daylight * (2.1 - weatherIntensity * 0.93);
       sunLight.color.copy(atmo.sun);
       hemiLight.intensity = 0.26 + atmo.daylight * 0.66;
       rimLight.intensity = 0.22 + atmo.daylight * 0.25 + atmo.nightGlow * 0.18;
@@ -1205,7 +1239,8 @@ export const CityViewport: React.FC = () => {
         bloomPass.strength = 0.18 + atmo.nightGlow * 0.22 + atmo.sunsetFactor * 0.08;
       }
 
-      envRig.update(elapsedSec, atmo.daylight, atmo.sunsetFactor, atmo.nightGlow, atmo.sky, _sunDir);
+      envRig.update(elapsedSec, atmo.daylight * (1 - weatherIntensity * 0.24), atmo.sunsetFactor,
+        atmo.nightGlow, scene.background as THREE.Color, _sunDir);
 
       // Pause sync for vehicles and animated citizens
       const simPaused =
@@ -1268,7 +1303,7 @@ export const CityViewport: React.FC = () => {
       });
 
       // FPS reporting for diagnostics HUD
-      fpsAccumulator += dt;
+      fpsAccumulator += wallDt;
       fpsFrames += 1;
       if (fpsAccumulator >= 1.2) {
         updated.reportRenderFps(fpsFrames / fpsAccumulator);

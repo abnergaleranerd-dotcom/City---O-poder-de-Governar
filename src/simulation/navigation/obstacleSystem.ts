@@ -95,6 +95,7 @@ export function computeFacingRoadRotation(
 }
 
 export const SW_OFF = WORLD_SCALE.sidewalkWalkableOffsetTile; // 0.445 tiles from road center
+export const BUS_SHELTER_OFFSET_TILE = 0.24;
 
 export interface BuildingAccessInfo {
   entrancePoint: PathPoint; // Front porch right outside gate/door

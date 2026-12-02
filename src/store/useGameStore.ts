@@ -333,7 +333,7 @@ export interface GameState {
 
   // Actions
   markTutorialStep: (step: TutorialStepId) => void;
-  advanceSimulation: (dtSeconds: number) => void;
+  advanceSimulation: (dtSeconds: number, elapsedCalendarSeconds?: number) => void;
   setSpeed: (speed: SpeedValue) => void;
   setTimeConfig: (partial: Partial<GameTimeConfig>) => void;
   setTimePreset: (preset: TimePreset) => void;
@@ -2223,6 +2223,7 @@ export const useGameStore = create<GameState>((set, get) => ({
         rainResponse: state.civic.rainResponse ?? normalizeRainResponse({ startedDay }),
         defense: { ...state.civic.defense, active: true },
       },
+      tutorialProgress: withTutorialStep(state.tutorialProgress, 'adminDecisionMade'),
       decisionLogs: [...state.decisionLogs, {
         day: state.day, year: state.year, text: 'Preparação para as chuvas autorizada. Defesa Civil, Obras e Assistência Social mobilizadas.',
       }],
@@ -2525,7 +2526,7 @@ export const useGameStore = create<GameState>((set, get) => ({
     }
   },
 
-  advanceSimulation: (dtSeconds) => {
+  advanceSimulation: (dtSeconds, elapsedCalendarSeconds) => {
     let state = get();
     if (state.speed === 0 || state.endGameReport || state.activeEvent || dtSeconds <= 0) return;
 
@@ -2533,7 +2534,7 @@ export const useGameStore = create<GameState>((set, get) => ({
     navCache.ensureFresh(state.tiles, state.gridVersion, state.citizens, trafficSystemRuntime.vehicles);
 
     // Fixed-timestep simulation accumulation (20 Hz deterministic steps + alpha interpolation)
-    const clockStep = simClock.step(dtSeconds, state.speed, state.timeConfig);
+    const clockStep = simClock.step(dtSeconds, state.speed, state.timeConfig, elapsedCalendarSeconds);
     if (clockStep.fixedSteps === 0) {
       if (Math.abs(clockStep.alpha - state.simAlpha) > 0.005) {
         set({ simAlpha: clockStep.alpha });
@@ -2545,7 +2546,7 @@ export const useGameStore = create<GameState>((set, get) => ({
     const stepCalendarHours = calendarHoursDelta / clockStep.fixedSteps;
     const stepPhysicalDt = FIXED_SIM_DT * clockStep.physicalScale;
     const totalPhysicalDt = clockStep.physicalDt;
-    const calendarSimSeconds = clockStep.fixedSteps * FIXED_SIM_DT * state.speed;
+    const calendarSimSeconds = clockStep.calendarSimSeconds;
 
     const dueChannels = simScheduler.advance(totalPhysicalDt);
     const runNeedsAndStructure = dueChannels.has('needs');

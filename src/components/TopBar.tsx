@@ -86,13 +86,13 @@ export const TopBar: React.FC = () => {
   return (
     <header className="fixed top-0 left-0 right-0 z-20 pointer-events-auto bg-[#F2F0E8] border-b border-[#CBC5B5] px-2.5 py-1.5 flex items-center justify-between gap-2 text-[#283B49] shadow-sm overflow-x-auto hud-scroll">
       {/* Brand & City Identity */}
-      <div className="flex items-center gap-1.5 min-w-0 shrink">
-        <span className="font-display font-bold text-xs tracking-wide text-[#283B49] whitespace-nowrap">
+      <div className="flex shrink-0 items-center gap-1.5">
+        <span className="hidden whitespace-nowrap font-display text-xs font-bold tracking-wide text-[#283B49] sm:inline">
           CITY TYCOON 4D
         </span>
-        <span className="text-[#CBC5B5]" aria-hidden="true">|</span>
+        <span className="hidden text-[#CBC5B5] sm:inline" aria-hidden="true">|</span>
         <div className="flex items-center gap-1 text-[11px] whitespace-nowrap truncate">
-          <span className="font-semibold text-[#283B49] truncate max-w-[96px] xl:max-w-[130px]">{cityName}</span>
+          <span className="max-w-[7rem] truncate font-semibold text-[#283B49] xl:max-w-[9rem]">{cityName}</span>
           <span className="hidden 2xl:inline text-[#536877]">
             · Nv.{levelInfo.level} {levelInfo.name}
           </span>
@@ -131,7 +131,7 @@ export const TopBar: React.FC = () => {
           </span>
         </div>
 
-        <div className="whitespace-nowrap">
+        <div className="hidden whitespace-nowrap sm:block">
           <span className="text-[#536877] mr-1">Aprov:</span>
           <span
             className={`font-mono-num font-semibold ${

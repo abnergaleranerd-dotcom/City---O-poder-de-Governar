@@ -6,8 +6,6 @@ import {
   ChevronUp,
   Circle,
   Compass,
-  Hammer,
-  Home,
   Landmark,
   Search,
 } from 'lucide-react';
@@ -20,10 +18,16 @@ interface TutorialStep {
   id: TutorialStepId;
   title: string;
   hint: string;
-  icon: 'camera' | 'inspect' | 'road' | 'residence' | 'demand' | 'admin';
+  icon: 'camera' | 'inspect' | 'demand' | 'admin';
 }
 
 export const TUTORIAL_STEPS: TutorialStep[] = [
+  {
+    id: 'adminDecisionMade',
+    title: 'Dar a primeira ordem',
+    hint: 'No Gabinete, autorize a preparação para as chuvas e acompanhe o próximo dia.',
+    icon: 'admin',
+  },
   {
     id: 'cameraMoved',
     title: 'Mover a câmera',
@@ -37,28 +41,10 @@ export const TUTORIAL_STEPS: TutorialStep[] = [
     icon: 'inspect',
   },
   {
-    id: 'roadBuilt',
-    title: 'Construir uma via',
-    hint: 'Em Obras e Construção, selecione Rua ou Avenida e clique no mapa.',
-    icon: 'road',
-  },
-  {
-    id: 'residenceBuilt',
-    title: 'Construir uma residência',
-    hint: 'Construa uma Casa Popular, Casa Média ou Condomínio junto a uma via.',
-    icon: 'residence',
-  },
-  {
     id: 'demandChecked',
     title: 'Verificar necessidade da população',
     hint: 'Abra Indicadores na lateral esquerda ou clique nos alertas do rodapé.',
     icon: 'demand',
-  },
-  {
-    id: 'adminDecisionMade',
-    title: 'Tomar decisão administrativa',
-    hint: 'Ajuste tributos/orçamento, aprove uma lei ou resolva um conflito.',
-    icon: 'admin',
   },
 ];
 
@@ -86,18 +72,19 @@ function persistDismissed(val: boolean): void {
 
 export const TutorialCoachmark: React.FC = () => {
   const [visible, setVisible] = useState(false);
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState(true);
 
   const zenMode = useGameStore((s) => s.zenMode);
   const activeEvent = useGameStore((s) => s.activeEvent);
   const endGameReport = useGameStore((s) => s.endGameReport);
   const tutorialProgress = useGameStore((s) => s.tutorialProgress);
+  const activeLeftTab = useGameStore((s) => s.activeLeftTab);
 
   useEffect(() => {
     setVisible(!loadDismissed());
   }, []);
 
-  if (!visible || zenMode || activeEvent || endGameReport) return null;
+  if (!visible || zenMode || activeEvent || endGameReport || activeLeftTab) return null;
 
   const completedCount = TUTORIAL_STEPS.filter((s) => tutorialProgress[s.id]).length;
   const allCompleted = completedCount === TUTORIAL_STEPS.length;
@@ -112,11 +99,11 @@ export const TutorialCoachmark: React.FC = () => {
 
   return (
     <div
-      className="fixed bottom-12 left-3 z-20 pointer-events-none"
+      className="fixed bottom-12 left-[5.5rem] z-20 pointer-events-none sm:left-24"
       role="region"
       aria-label="Checklist interativo do prefeito"
     >
-      <div className="pointer-events-auto w-[328px] max-w-[calc(100vw-24px)] bg-[#F2F0E8] border border-[#CBC5B5] rounded-lg shadow-xl overflow-hidden text-[#283B49]">
+      <div className={`pointer-events-auto max-w-[calc(100vw-6.25rem)] bg-[#F2F0E8] border border-[#CBC5B5] rounded-lg shadow-xl overflow-hidden text-[#283B49] ${collapsed ? 'w-auto' : 'w-80'}`}>
         <div className="px-3 py-2 bg-[#283B49] text-[#F2F0E8] flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <Compass className="w-3.5 h-3.5 text-[#D2A97B] shrink-0" />
@@ -172,8 +159,6 @@ export const TutorialCoachmark: React.FC = () => {
                       <span className="shrink-0 text-[#536877]">
                         {step.icon === 'camera' && <Compass className="w-3 h-3" />}
                         {step.icon === 'inspect' && <Search className="w-3 h-3" />}
-                        {step.icon === 'road' && <Hammer className="w-3 h-3" />}
-                        {step.icon === 'residence' && <Home className="w-3 h-3" />}
                         {step.icon === 'demand' && <Activity className="w-3 h-3" />}
                         {step.icon === 'admin' && <Landmark className="w-3 h-3" />}
                       </span>

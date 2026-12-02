@@ -382,9 +382,9 @@ export function vehicleTouchesSolid(obb: Obb2D, registry: UrbanWorldRegistry): b
     testObbVsWorldObject(obb, object));
 }
 
-export function getVehiclePedestrianProbe(vehicle: RoadVehicleSim): Obb2D {
+export function getVehiclePedestrianProbe(vehicle: RoadVehicleSim, distanceToTurn = Infinity): Obb2D {
   const body = getVehicleObb(vehicle);
-  const lookAhead = 0.22 + vehicle.speed * 0.3;
+  const lookAhead = Math.min(distanceToTurn, 0.22 + vehicle.speed * 0.3);
   return {
     ...body,
     x: body.x + Math.sin(vehicle.yaw) * lookAhead / 2,

@@ -354,6 +354,28 @@ function lerpAngle(a: number, b: number, t: number): number {
   return a + diff * t;
 }
 
+function isWalkingAnimation(state: CitizenAnimState) {
+  return state === 'Walk' || state === 'WalkSlow' || state === 'WalkFast' || state === 'Run';
+}
+
+function playCitizenAnimation(
+  action: THREE.AnimationAction,
+  state: CitizenAnimState,
+  seed: number,
+  previous?: THREE.AnimationAction,
+  previousState?: CitizenAnimState,
+) {
+  if (action === previous) return;
+  action.reset().setEffectiveTimeScale(1).setEffectiveWeight(1);
+  if (isWalkingAnimation(state)) {
+    const phase = previous && previousState && isWalkingAnimation(previousState)
+      ? previous.time / Math.max(0.001, previous.getClip().duration)
+      : ((seed >>> 0) % 997) / 997;
+    action.time = (phase % 1) * action.getClip().duration;
+  }
+  action.play();
+}
+
 function buildHumanoidAnimationClips(): Record<CitizenAnimState, THREE.AnimationClip> {
   const times3 = [0, 0.25, 0.5, 0.75, 1.0];
   const makeCycle = (
@@ -484,7 +506,7 @@ export function createTrafficAndCitizenSystem(
   let systemDisposed = false;
   const maxVehicles = 52;
   const maxSignals = 48;
-  const maxDetailedCitizens = isSoftwareGl ? 24 : 44;
+  const maxDetailedCitizens = isSoftwareGl ? 10 : 44;
   const maxFarCitizens = 120;
   const _weatheredClothColor = new THREE.Color(0x76694e);
 
@@ -1251,11 +1273,7 @@ export function createTrafficAndCitizenSystem(
 
       const sitElevation = desiredAnim === 'Sit' ? 0.072 : desiredAnim === 'StandUp' ? 0.036 : 0;
       const renderYaw = desiredAnim === 'Sit' ? (cit.sittingYaw ?? interpYaw) : interpYaw;
-      const isLocomoting =
-        desiredAnim === 'Run' ||
-        desiredAnim === 'WalkFast' ||
-        desiredAnim === 'Walk' ||
-        desiredAnim === 'WalkSlow';
+      const isLocomoting = isWalkingAnimation(desiredAnim);
       const walkRefTileSpeed = metersToTile(1.3);
       const speedRatio = isLocomoting ? Math.max(0.45, Math.min(2.1, spd / walkRefTileSpeed)) : 1.0;
 
@@ -1296,14 +1314,14 @@ export function createTrafficAndCitizenSystem(
           if (identityChanged) {
             grig.mixer.stopAllAction();
             const targetAct = grig.actions[desiredAnim] ?? grig.actions.Idle;
-            targetAct?.reset().setEffectiveTimeScale(1).setEffectiveWeight(1).play();
+            if (targetAct) playCitizenAnimation(targetAct, desiredAnim, seed);
             grig.activeState = desiredAnim;
           } else if (grig.activeState !== desiredAnim) {
             const prevAction = grig.actions[grig.activeState];
             const nextAction = grig.actions[desiredAnim] ?? grig.actions.Idle;
             if (nextAction) {
               const fadeDur = desiredAnim === 'StandUp' || grig.activeState === 'StandUp' ? 0.12 : 0.22;
-              nextAction.reset().setEffectiveTimeScale(1).setEffectiveWeight(1).play();
+              playCitizenAnimation(nextAction, desiredAnim, seed, prevAction, grig.activeState);
               if (prevAction && prevAction !== nextAction) {
                 prevAction.crossFadeTo(nextAction, fadeDur, true);
               }
@@ -1331,14 +1349,15 @@ export function createTrafficAndCitizenSystem(
 
           if (identityChanged) {
             rig.mixer.stopAllAction();
-            rig.actions[desiredAnim]?.reset().setEffectiveTimeScale(1).setEffectiveWeight(1).play();
+            const action = rig.actions[desiredAnim];
+            if (action) playCitizenAnimation(action, desiredAnim, seed);
             rig.activeState = desiredAnim;
           } else if (rig.activeState !== desiredAnim) {
             const prevAction = rig.actions[rig.activeState];
             const nextAction = rig.actions[desiredAnim];
             if (nextAction) {
               const fadeDur = desiredAnim === 'StandUp' || rig.activeState === 'StandUp' ? 0.12 : 0.22;
-              nextAction.reset().setEffectiveTimeScale(1).setEffectiveWeight(1).play();
+              playCitizenAnimation(nextAction, desiredAnim, seed, prevAction, rig.activeState);
               if (prevAction && prevAction !== nextAction) {
                 prevAction.crossFadeTo(nextAction, fadeDur, true);
               }

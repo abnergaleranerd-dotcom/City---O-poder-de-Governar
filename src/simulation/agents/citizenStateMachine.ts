@@ -584,11 +584,15 @@ export function stepCitizenBehaviorAndMotion(
     const graph = navCache.pedestrianGraph;
     const tileX = Math.round(c.x);
     const tileZ = Math.round(c.z);
-    const body = getVehicleObb(yieldingVehicle);
-    const contact = testObbVsCircle(body, c.x, c.z, radius);
-    // If already touching a stationary vehicle, only permit walking away from
-    // its nearest edge. Keep all other vehicle and world collision checks.
-    const nearbyVehicles = contact.overlap ? vehicles.filter(v => v !== yieldingVehicle) : vehicles;
+    const probe = getVehiclePedestrianProbe(yieldingVehicle);
+    // When wedged between stationary vehicles, let the pedestrian step only
+    // away from each body already inside their personal-space envelope.
+    const contacts = vehicles.filter(v => v.speed < 0.02 && Math.hypot(v.x - c.x, v.z - c.z) < 0.95)
+      .map(vehicle => {
+        const body = getVehicleObb(vehicle);
+        return { vehicle, body, contact: testObbVsCircle(body, c.x, c.z, PEDESTRIAN_RADIUS) };
+      }).filter(({ contact }) => contact.overlap);
+    const nearbyVehicles = contacts.length ? vehicles.filter(v => !contacts.some(entry => entry.vehicle === v)) : vehicles;
     let refuge: PathPoint | undefined;
     let refugeDistance = 0.85;
     for (let dz = -1; dz <= 1; dz++) {
@@ -598,7 +602,7 @@ export function stepCitizenBehaviorAndMotion(
           if (node?.kind !== 'sidewalk') continue;
           const distance = Math.hypot(node.x - c.x, node.z - c.z);
           if (distance >= refugeDistance) continue;
-          if (contact.overlap && (
+          if (testObbVsCircle(probe, node.x, node.z, radius).overlap || contacts.some(({ body, contact }) =>
             (node.x - c.x) * contact.normalX + (node.z - c.z) * contact.normalZ <= 0 ||
             testObbVsCircle(body, node.x, node.z, radius).overlap
           )) continue;
@@ -1164,6 +1168,12 @@ export function stepCitizenBehaviorAndMotion(
       }
 
       if (moved) {
+        const moveX = finalX - c.x;
+        const moveZ = finalZ - c.z;
+        if (Math.hypot(moveX, moveZ) > 0.0005) {
+          const nextYaw = Math.atan2(moveX, moveZ);
+          c.yaw = lerpAngle(c.yaw ?? nextYaw, nextYaw, physicalDt * 7);
+        }
         c.x = finalX;
         c.z = finalZ;
         c.lastValidX = finalX;
@@ -1171,11 +1181,6 @@ export function stepCitizenBehaviorAndMotion(
         c.blockedTicks = 0;
         c.blockedReason = undefined;
         recordTrailPoint(c);
-      }
-
-      if (dist > 0.015) {
-        const targetYaw = Math.atan2(dx, dz);
-        c.yaw = lerpAngle(c.yaw ?? targetYaw, targetYaw, physicalDt * 8.5);
       }
 
       if (crossingNow) {

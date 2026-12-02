@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createCivicState, normalizeCivicTile, stepCivicDay, isBuildingUsable } from '../src/simulation/civic/civicEngine';
+import { civicSummary, createCivicState, normalizeCivicTile, stepCivicDay, isBuildingUsable } from '../src/simulation/civic/civicEngine';
 import { buildFreshCityState, hydrateFromSnapshot, useGameStore } from '../src/store/useGameStore';
 import { processMonthlyCycle } from '../src/simulation/tickEngine';
 import { getResidenceCapacity } from '../src/simulation/agents/householdEngine';
@@ -37,6 +37,24 @@ test('Conservação e resíduos alteram a eficiência da rede', () => {
   stepCivicDay([a.t],[],a.s.economy,a.s.indicators,createCivicState(),1,100);
   stepCivicDay([b.t],[],b.s.economy,b.s.indicators,createCivicState(),1,100);
   assert.ok(a.t.civic!.depth>b.t.civic!.depth);
+});
+
+test('A recuperação acelera o recuo da cheia e as vias reabrem antes de todos os imóveis serem recuperados', () => {
+  const s = buildFreshCityState();
+  let civic = s.civic;
+  for (let day = 1; day <= 12; day++) {
+    civic = stepCivicDay(s.tiles, [], s.economy, s.indicators, civic, day, 100).civic;
+  }
+  assert.ok(civicSummary(s.tiles, s.indicators).blockedRoads > 0);
+  civic.defense.active = true;
+  for (let day = 13; day <= 17; day++) {
+    civic = stepCivicDay(s.tiles, [], s.economy, s.indicators, civic, day, 0).civic;
+  }
+  const after = civicSummary(s.tiles, s.indicators);
+  assert.equal(after.blockedRoads, 0);
+  assert.equal(after.urbanFlooded, 0);
+  assert.ok(after.destroyed > 0);
+  assert.equal(civic.history.at(-1)?.urbanFlooded, 0);
 });
 
 test('Evacuação retira vínculos e atividades de uma casa interditada', () => {
